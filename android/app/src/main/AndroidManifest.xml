@@ -1,53 +1,64 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- ==================== الأذونات ==================== -->
-
-    <!-- الإنترنت والشبكة -->
+    <!-- ============================================================
+         أذونات الشبكة
+         ============================================================ -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
 
-    <!-- لقراءة SSID للشبكة الحالية (network_info_plus) -->
-    <!-- Android ≤ 12 -->
-    <uses-permission
-        android:name="android.permission.ACCESS_FINE_LOCATION"
+    <!-- قراءة SSID -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
         android:maxSdkVersion="32" />
-    <!-- Android 13+ -->
     <uses-permission android:name="android.permission.NEAREST_WIFI_DEVICES" />
 
-    <!-- الخدمة في المقدمة (VPN) -->
+    <!-- ============================================================
+         الخدمة الأمامية (VPN)
+         ============================================================ -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
-    <!-- الإشعارات (Android 13+) -->
+    <!-- ============================================================
+         البقاء حياً
+         ============================================================ -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-    <!-- منع قتل الخدمة عند نوم الجهاز -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-
-    <!-- استثناء من تحسين البطارية -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-
-    <!-- إعادة التشغيل التلقائي -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
 
-    <!-- ==================== queries (Android 11+) ==================== -->
+    <!-- JobScheduler لمراقبة الخدمة -->
+    <uses-permission android:name="android.permission.BIND_JOB_SERVICE" />
 
+    <!-- ============================================================
+         queries — للتحقق من الحزم والإعدادات (Android 11+)
+         ============================================================ -->
     <queries>
-        <!-- لفتح إعدادات التطبيق عبر openAppSettings() -->
         <intent>
             <action android:name="android.settings.APPLICATION_DETAILS_SETTINGS" />
         </intent>
-        <!-- للتحقق من حالة إعدادات VPN في النظام -->
         <intent>
             <action android:name="android.net.VpnService" />
         </intent>
+        <intent>
+            <action android:name="android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+        </intent>
+        <!-- للتحقق من Autostart على Xiaomi/Huawei (لا يعمل دائماً، لكنه لا يضر) -->
+        <package android:name="com.miui.securitycenter" />
+        <package android:name="com.huawei.systemmanager" />
+        <package android:name="com.coloros.safecenter" />
+        <package android:name="com.oppo.safe" />
+        <package android:name="com.vivo.permissionmanager" />
+        <package android:name="com.samsung.android.lool" />
     </queries>
 
-    <!-- ==================== التطبيق ==================== -->
-
+    <!-- ============================================================
+         التطبيق
+         ============================================================ -->
     <application
         android:label="My VPN"
         android:name=".MyVpnApp"
@@ -55,15 +66,14 @@
         android:usesCleartextTraffic="false"
         android:allowBackup="false"
         android:supportsRtl="true"
-        android:enableOnBackInvokedCallback="true">
+        android:enableOnBackInvokedCallback="true"
+        android:networkSecurityConfig="@xml/network_security_config">
 
-        <!-- إلزامي لـ Flutter embedding v2 -->
-        <meta-data
-            android:name="flutterEmbedding"
-            android:value="2" />
+        <meta-data android:name="flutterEmbedding" android:value="2" />
 
-        <!-- ==================== MainActivity ==================== -->
-
+        <!-- ========================================================
+             MainActivity
+             ======================================================== -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -83,45 +93,92 @@
             </intent-filter>
         </activity>
 
-        <!-- ==================== MyVpnService ==================== -->
-
+        <!-- ========================================================
+             MyVpnService
+             ======================================================== -->
         <service
             android:name=".MyVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:exported="false"
             android:foregroundServiceType="specialUse"
             android:stopWithTask="false"
-            android:directBootAware="false">
+            android:directBootAware="true">
 
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
 
-            <!-- Always-On VPN -->
             <meta-data
                 android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
                 android:value="true" />
 
-            <!-- مطلوب على Android 14+ مع foregroundServiceType="specialUse" -->
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="vpn" />
         </service>
 
-        <!-- ==================== BootReceiver ==================== -->
-
+        <!-- ========================================================
+             BootReceiver — إعادة التشغيل بعد الإقلاع
+             ======================================================== -->
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"
-            android:exported="false"
-            android:directBootAware="false">
-            <intent-filter>
+            android:exported="true"
+            android:directBootAware="true"
+            android:permission="android.permission.RECEIVE_BOOT_COMPLETED">
+            <intent-filter android:priority="1000">
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.REBOOT" />
             </intent-filter>
         </receiver>
+
+        <!-- ========================================================
+             PackageReplacedReceiver — بعد تحديث التطبيق
+             ======================================================== -->
+        <receiver
+            android:name=".PackageReplacedReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- ========================================================
+             ServiceRestartReceiver — إعادة تشغيل ذاتية عبر Alarm
+             ======================================================== -->
+        <receiver
+            android:name=".ServiceRestartReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="${applicationId}.ACTION_RESTART_VPN" />
+            </intent-filter>
+        </receiver>
+
+        <!-- ========================================================
+             ConnectivityReceiver — مراقبة تغيّر الشبكة
+             ======================================================== -->
+        <receiver
+            android:name=".ConnectivityReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
+                <action android:name="android.net.wifi.WIFI_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- ========================================================
+             BootJobService — مراقبة دورية عبر JobScheduler
+             ======================================================== -->
+        <service
+            android:name=".BootJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true" />
 
     </application>
 </manifest>
