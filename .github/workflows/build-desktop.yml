@@ -234,6 +234,68 @@ jobs:
           Write-Host "✅ All bridge files analyze cleanly."
 
       # ============================================================
+      # 11.6.5) Capture full flutter analyze output (diagnostics)
+      # ============================================================
+      - name: Capture full flutter analyze output
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $log = "flutter_analyze_full.log"
+          Write-Host "=== flutter analyze lib (full) ==="
+          flutter analyze lib 2>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          Write-Host ""
+          Write-Host "=== EXIT CODE: $code ==="
+          Write-Host ""
+          Write-Host "=== Extracted ERRORS only ==="
+          Select-String -Path $log -Pattern '^\s*error\s+•' | ForEach-Object { Write-Host $_.Line }
+          Write-Host ""
+          Write-Host "=== Extracted WARNINGS only ==="
+          Select-String -Path $log -Pattern '^\s*warning\s+•' | ForEach-Object { Write-Host $_.Line }
+          Write-Host ""
+          Write-Host "=== Any 'undefined' / 'missing' / 'not defined' lines ==="
+          Select-String -Path $log -Pattern 'undefined|missing|isn''t defined|not defined|must be exhaustive|can''t be assigned|not a subtype' |
+            ForEach-Object { Write-Host $_.Line }
+          if ($code -ne 0) {
+            Write-Host ""
+            Write-Host "❌ analyze exited with $code — full log saved to $log"
+          } else {
+            Write-Host "✅ analyze clean."
+          }
+
+      # ============================================================
+      # 11.6.6) Upload analyze log as artifact
+      # ============================================================
+      - name: Upload flutter analyze log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-analyze-log
+          path: flutter_analyze_full.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # ============================================================
+      # 11.6.7) Dump remaining critical files
+      # ============================================================
+      - name: Dump remaining critical Dart files
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $files = @(
+            "lib/models/vpn_log.dart",
+            "lib/services/config_store.dart",
+            "lib/services/session_persister.dart",
+            "lib/services/network_identity.dart",
+            "lib/app.dart"
+          )
+          foreach ($f in $files) {
+            Write-Host ""
+            Write-Host "=== $f ==="
+            if (Test-Path $f) { Get-Content $f } else { Write-Warning "MISSING: $f" }
+          }
+
+      # ============================================================
       # 11.7) flutter analyze — يفشل مبكرًا بأخطاء واضحة
       # ============================================================
       - name: Static analysis (fail fast with precise errors)
@@ -346,6 +408,7 @@ jobs:
           name: build-logs
           path: |
             build_windows_full.log
+            flutter_analyze_full.log
             extracted.manifest
             build/windows/x64/**/*.log
             build/windows/x64/**/*.txt
