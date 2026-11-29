@@ -189,6 +189,14 @@ class MyVpnService : VpnService() {
             // ✅ نص محايد بدلاً من "جارٍ الاتصال..." لتفادي الالتباس عند START_STICKY
             startForegroundSafe(buildNotification("الخدمة تعمل"))
             try { VpnStateBus.emit("connecting", null, null) } catch (_: Throwable) {}
+
+            // ✅ جديد: إلغاء أي إعادة تشغيل مجدولة (لأن الخدمة عادت للعمل)
+            try {
+                ServiceRestartReceiver.cancelAlarm(this)
+                Log.d(TAG, "onCreate: cancelled pending restart alarm")
+            } catch (e: Throwable) {
+                Log.w(TAG, "onCreate cancelAlarm failed", e)
+            }
         } catch (e: Throwable) {
             NotificationErrorLogger.log(this, "onCreate/startForeground", e)
             try { VpnStateBus.emit("error", "فشل بدء الإشعار: ${e.message}") } catch (_: Throwable) {}
@@ -200,6 +208,11 @@ class MyVpnService : VpnService() {
 
         if (intent == null) {
             Log.w(TAG, "Restarted by system (START_STICKY/Always-On) — attempting auto-reconnect")
+            // ✅ جديد: تسجيل تشخيصي
+            NotificationErrorLogger.log(
+                this, "onStartCommand/systemRestart", null,
+                "intent=null → START_STICKY or Always-On restart"
+            )
             attemptAutoReconnect()
             return START_STICKY
         }
@@ -234,6 +247,18 @@ class MyVpnService : VpnService() {
         currentConfigName = null
         // ✅ هنا stopSelf صحيح لأن الصلاحية سُحبت والنظام سيتوقف
         stopForegroundCompat()
+
+        // ✅ جديد: جدولة إعادة تشغيل بعد 60 دقيقة إذا كان auto_start مفعّلاً
+        try {
+            val app = application as? MyVpnApp
+            if (app?.isAutoStartEnabled() == true) {
+                ServiceRestartReceiver.scheduleAlarm(this, 60)
+                Log.d(TAG, "onRevoke: scheduled restart in 60min")
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "onRevoke scheduleAlarm failed", e)
+        }
+
         stopSelf()
         super.onRevoke()
     }
@@ -258,7 +283,44 @@ class MyVpnService : VpnService() {
         currentTunnelState = Tunnel.State.DOWN
         try { VpnStateBus.reset() } catch (_: Throwable) {}
         stopForegroundCompat()
+
+        // ✅ جديد: جدولة إعادة تشغيل بعد 5 دقائق إذا كان auto_start مفعّلاً
+        //          ولدينا config محفوظ (أي: ليس إيقافاً يدوياً من المستخدم)
+        try {
+            val app = application as? MyVpnApp
+            val hasSavedConfig = try {
+                ConfigPersistence.loadLastConfig(this) != null
+            } catch (_: Throwable) { false }
+
+            if (app?.isAutoStartEnabled() == true && hasSavedConfig) {
+                ServiceRestartReceiver.scheduleAlarm(this, 5)
+                Log.d(TAG, "onDestroy: scheduled restart in 5min")
+            } else {
+                Log.d(
+                    TAG,
+                    "onDestroy: skip restart (autoStart=${app?.isAutoStartEnabled()}, hasConfig=$hasSavedConfig)"
+                )
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "onDestroy scheduleAlarm failed", e)
+        }
+
         super.onDestroy()
+    }
+
+    // ✅ جديد: معالجة ضغط الذاكرة
+    override fun onLowMemory() {
+        Log.w(TAG, "onLowMemory — system is low on memory")
+        NotificationErrorLogger.log(this, "onLowMemory", null, "system low memory")
+        super.onLowMemory()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        Log.w(TAG, "onTrimMemory level=$level")
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL) {
+            NotificationErrorLogger.log(this, "onTrimMemory", null, "critical level=$level")
+        }
+        super.onTrimMemory(level)
     }
 
     // ------------------------------------------------------------------
