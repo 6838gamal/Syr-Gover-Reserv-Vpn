@@ -51,10 +51,12 @@ class VpnConfig {
             privateKey = v;
             break;
           case 'address':
-            address = v.split(',').first.trim();
+            // ✅ احتفظ بالقائمة كاملة (IPv4 + IPv6)
+            address = v;
             break;
           case 'dns':
-            dns = v.split(',').first.trim();
+            // ✅ احتفظ بالقائمة كاملة
+            dns = v;
             break;
           case 'mtu':
             mtu = int.tryParse(v) ?? 1280;
@@ -95,9 +97,13 @@ class VpnConfig {
   }
 
   // ------------------------------------------------------------------
-  // JSON (flutter_secure_storage)
+  // JSON (flutter_secure_storage + الملف على القرص)
   // ------------------------------------------------------------------
 
+  /// ⚠️ للتخزين المحلي فقط — لا تستخدم للإرسال إلى Kotlin.
+  /// استخدم [toMap] لذلك.
+  ///
+  /// المفاتيح هنا تطابق [fromJson] / [fromMap].
   Map<String, dynamic> toJson() => {
         'name': name,
         'privateKey': privateKey,
@@ -125,9 +131,6 @@ class VpnConfig {
       );
 
   /// ✅ alias مطلوب بواسطة VpnBridgeDesktop.init()
-  /// حيث getLastConfig() يعيد ناتج toJson() (وليس toMap()).
-  /// مفاتيح toJson() هي: name, privateKey, address, dns, mtu,
-  /// peerPublicKey, endpoint, allowedIps, persistentKeepalive, [path].
   factory VpnConfig.fromMap(Map<String, dynamic> map) =>
       VpnConfig.fromJson(map);
 
@@ -143,6 +146,9 @@ class VpnConfig {
   // toMap (لإرسالها عبر MethodChannel إلى Kotlin)
   // ------------------------------------------------------------------
 
+  /// ⚠️ للإرسال عبر MethodChannel فقط — لا تستخدم للتخزين.
+  /// استخدم [toJson] لذلك.
+  ///
   /// المفاتيح هنا **يجب** أن تطابق ما يتوقعه `MyVpnService.buildConfig`.
   ///
   /// ⚠️ لا تحذف '=' من المفاتيح — مفاتيح WireGuard هي Base64
