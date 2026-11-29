@@ -190,9 +190,14 @@ class VpnBridgeAndroid implements VpnBridge {
     _kickDebounce = null;
     if (_state.status == VpnStatus.disconnected) return;
     try {
-      await _channel.invokeMethod('disconnect');
+      // ✅ timeout لتفادي تعليق الخروج
+      await _channel
+          .invokeMethod('disconnect')
+          .timeout(const Duration(seconds: 3));
       _lastKnownConfigName = null;
       await _waitForState(VpnStatus.disconnected, const Duration(seconds: 5));
+    } on TimeoutException {
+      _emitError('disconnect timed out');
     } on PlatformException catch (e) {
       _emitError('disconnect failed: ${e.code} ${e.message}');
       rethrow;
@@ -201,6 +206,10 @@ class VpnBridgeAndroid implements VpnBridge {
 
   Future<void> _waitForState(VpnStatus target, Duration timeout) async {
     if (_state.status == target) return;
+    if (_controller.isClosed) {
+      _state = VpnState(status: target);
+      return;
+    }
     final completer = Completer<void>();
     late StreamSubscription sub;
     sub = _controller.stream.listen((s) {
@@ -247,7 +256,6 @@ class VpnBridgeAndroid implements VpnBridge {
     }
   }
 
-  // ✅ التنفيذ الصريح المطلوب لـ implements VpnBridge
   @override
   Stream<LinkHealth> get healthStream => const Stream.empty();
 
@@ -378,6 +386,26 @@ class VpnBridgeAndroid implements VpnBridge {
       return v == null ? null : Map<String, dynamic>.from(v);
     } on PlatformException {
       return null;
+    }
+  }
+
+  // ✅ جديد — مطلوب لتطبيق VpnBridge بالخيار (ب)
+  @override
+  Future<VpnConfig> configFromLastSaved() async {
+    final map = await getLastConfig();
+    if (map == null) {
+      throw VpnException(
+        'لا توجد إعدادات محفوظة',
+        code: 'NO_LAST_CONFIG',
+      );
+    }
+    try {
+      return VpnConfig.fromMap(map);
+    } catch (e) {
+      throw VpnException(
+        'الإعدادات المحفوظة تالفة: $e',
+        code: 'INVALID_LAST_CONFIG',
+      );
     }
   }
 
