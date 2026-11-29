@@ -9,6 +9,9 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+// مؤشر عام للنافذة الرئيسية للوصول إليها من خارج الحلقة
+static HWND g_main_window = nullptr;
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command)
 {
@@ -25,6 +28,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   {
     if (!tunnel_mode)
     {
+      // إظهار النسخة الموجودة بدلاً من تشغيل نسخة جديدة
       HWND hwnd = FindWindowW(nullptr, L"DefyxVPN");
       if (hwnd)
       {
@@ -32,32 +36,37 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
         SetForegroundWindow(hwnd);
       }
     }
+    CloseHandle(hMutex);   // ← مهم: أغلق المقبض قبل الخروج
     return 0;
   }
-  // Attach to console when present (e.g., 'flutter run') or create a
-  // new console when running with a debugger.
+
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent())
   {
     CreateAndAttachConsole();
   }
 
-  // Initialize COM, so that it is available for use in the library and/or
-  // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
-
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project, tunnel_mode);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(400, 700);
-  if (!window.Create(tunnel_mode ? L"DefyxVPN Tunnel" : L"DefyxVPN", origin,
-                     size))
+
+  const wchar_t* window_title = tunnel_mode ? L"DefyxVPN Tunnel" : L"DefyxVPN";
+  if (!window.Create(window_title, origin, size))
   {
+    ReleaseMutex(hMutex);
+    CloseHandle(hMutex);
     return EXIT_FAILURE;
   }
-  window.SetQuitOnClose(true);
+
+  g_main_window = window.GetHandle();
+
+  // ✅ الأهم: لا تغلق التطبيق عند إغلاق النافذة الرئيسية
+  // سيتم التحكم بالإغلاق من Flutter عبر tray_manager
+  window.SetQuitOnClose(false);
 
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0))
