@@ -633,6 +633,13 @@ class VpnBridgeDesktop implements VpnBridge {
     }
   }
 
+  // ✅ تنفيذ صريح — يضمن عدم الاعتماد على التنفيذ الافتراضي في الواجهة
+  @override
+  Future<void> connectLastConfig() async {
+    final cfg = await configFromLastSaved();
+    await connect(cfg);
+  }
+
   // ==================================================================
   // onNetworkChanged + _invokeKick
   // ==================================================================
