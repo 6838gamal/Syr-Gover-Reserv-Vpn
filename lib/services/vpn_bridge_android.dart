@@ -204,6 +204,13 @@ class VpnBridgeAndroid implements VpnBridge {
     }
   }
 
+  // ✅ تنفيذ صريح — يضمن عدم الاعتماد على التنفيذ الافتراضي في الواجهة
+  @override
+  Future<void> connectLastConfig() async {
+    final cfg = await configFromLastSaved();
+    await connect(cfg);
+  }
+
   Future<void> _waitForState(VpnStatus target, Duration timeout) async {
     if (_state.status == target) return;
     if (_controller.isClosed) {
