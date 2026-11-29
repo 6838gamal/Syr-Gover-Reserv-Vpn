@@ -135,7 +135,8 @@ bool Win32Window::Create(const std::wstring& title,
   double scale_factor = dpi / 96.0;
 
   HWND window = CreateWindow(
-      window_class, title.c_str(), WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME & ~WS_MAXIMIZEBOX,
+      window_class, title.c_str(),
+      WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME & ~WS_MAXIMIZEBOX,
       Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
       Scale(size.width, scale_factor), Scale(size.height, scale_factor),
       nullptr, nullptr, GetModuleHandle(nullptr), this);
@@ -179,16 +180,21 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
-    case WM_CLOSE:
-      ShowWindow(hwnd, SW_HIDE);
-      return 0;
+    // ═════════════════════════════════════════════════════════════════════
+    // WM_CLOSE — محذوف عمداً
+    // FlutterWindow::MessageHandler يعترضه أولاً ويقرر:
+    //   - ForceClose = false  → SW_HIDE (إخفاء إلى شريط النظام)
+    //   - ForceClose = true   → DestroyWindow (إغلاق حقيقي)
+    //   - tunnel_mode         → DestroyWindow (إغلاق حقيقي)
+    // هذا الـ case كان كوداً ميتاً (لا يُصل إليه أبداً) — أُزيل للتوضيح.
+    // ═════════════════════════════════════════════════════════════════════
 
-    case WM_SYSCOMMAND:
-      if (wparam == SC_MINIMIZE) {
-        ShowWindow(hwnd, SW_HIDE);
-        return 0;
-      }
-      break;
+    // ═════════════════════════════════════════════════════════════════════
+    // WM_SYSCOMMAND — اعتراض SC_MINIMIZE أُزيل
+    // التصغير الآن سلوك طبيعي (يصغّر إلى شريط المهام بدلاً من SW_HIDE).
+    // إن أردت إخفاء النافذة عند التصغير (سلوك VPN المعتاد)، أعد إضافة:
+    //   if (wparam == SC_MINIMIZE) { ShowWindow(hwnd, SW_HIDE); return 0; }
+    // ═════════════════════════════════════════════════════════════════════
 
     case WM_DESTROY:
       window_handle_ = nullptr;
