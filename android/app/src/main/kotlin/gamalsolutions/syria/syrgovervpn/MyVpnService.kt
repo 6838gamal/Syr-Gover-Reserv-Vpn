@@ -68,9 +68,18 @@ class MyVpnService : VpnService() {
         private const val TAG = "VPN_TAG"
         private const val CHANNEL_ID = "vpn_channel"
         private const val NOTIF_ID = 1001
+
+        // ---- الأسماء الداخلية (private) ----
         private const val ACTION_CONNECT = "connect"
         private const val ACTION_DISCONNECT = "disconnect"
         private const val ACTION_KICK = "kick"
+
+        // ✅ الأسماء العامة (public) — متوافقة مع:
+        //    BootJobService, PackageReplacedReceiver,
+        //    ServiceRestartReceiver, VpnNotificationHelper
+        const val ACTION_START = ACTION_CONNECT       // "connect"
+        const val ACTION_STOP  = ACTION_DISCONNECT    // "disconnect"
+        const val ACTION_RESTART = ACTION_KICK        // "kick"
 
         @Volatile
         var isRunning: Boolean = false
@@ -190,7 +199,7 @@ class MyVpnService : VpnService() {
             startForegroundSafe(buildNotification("الخدمة تعمل"))
             try { VpnStateBus.emit("connecting", null, null) } catch (_: Throwable) {}
 
-            // ✅ جديد: إلغاء أي إعادة تشغيل مجدولة (لأن الخدمة عادت للعمل)
+            // ✅ إلغاء أي إعادة تشغيل مجدولة (لأن الخدمة عادت للعمل)
             try {
                 ServiceRestartReceiver.cancelAlarm(this)
                 Log.d(TAG, "onCreate: cancelled pending restart alarm")
@@ -208,7 +217,6 @@ class MyVpnService : VpnService() {
 
         if (intent == null) {
             Log.w(TAG, "Restarted by system (START_STICKY/Always-On) — attempting auto-reconnect")
-            // ✅ جديد: تسجيل تشخيصي
             NotificationErrorLogger.log(
                 this, "onStartCommand/systemRestart", null,
                 "intent=null → START_STICKY or Always-On restart"
@@ -248,7 +256,7 @@ class MyVpnService : VpnService() {
         // ✅ هنا stopSelf صحيح لأن الصلاحية سُحبت والنظام سيتوقف
         stopForegroundCompat()
 
-        // ✅ جديد: جدولة إعادة تشغيل بعد 60 دقيقة إذا كان auto_start مفعّلاً
+        // ✅ جدولة إعادة تشغيل بعد 60 دقيقة إذا كان auto_start مفعّلاً
         try {
             val app = application as? MyVpnApp
             if (app?.isAutoStartEnabled() == true) {
@@ -284,8 +292,8 @@ class MyVpnService : VpnService() {
         try { VpnStateBus.reset() } catch (_: Throwable) {}
         stopForegroundCompat()
 
-        // ✅ جديد: جدولة إعادة تشغيل بعد 5 دقائق إذا كان auto_start مفعّلاً
-        //          ولدينا config محفوظ (أي: ليس إيقافاً يدوياً من المستخدم)
+        // ✅ جدولة إعادة تشغيل بعد 5 دقائق إذا كان auto_start مفعّلاً
+        //    ولدينا config محفوظ (أي: ليس إيقافاً يدوياً من المستخدم)
         try {
             val app = application as? MyVpnApp
             val hasSavedConfig = try {
@@ -308,7 +316,7 @@ class MyVpnService : VpnService() {
         super.onDestroy()
     }
 
-    // ✅ جديد: معالجة ضغط الذاكرة
+    // ✅ معالجة ضغط الذاكرة
     override fun onLowMemory() {
         Log.w(TAG, "onLowMemory — system is low on memory")
         NotificationErrorLogger.log(this, "onLowMemory", null, "system low memory")
