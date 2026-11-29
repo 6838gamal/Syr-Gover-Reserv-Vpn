@@ -1,55 +1,59 @@
 import 'dart:io' show Platform, Process, exit;
 
-/// رفع الصلاحيات على Windows — نسخة مُحصَّنة لأعلى احتمالات النجاح.
+import 'package:flutter/foundation.dart' show debugPrint;
+
+/// رفع الصلاحيات على Windows — نسخة مُحصَّنة.
 ///
 /// استراتيجية متعددة المستويات:
-/// 1. فحص الصلاحيات بطريقتين (net session ثم whoami /groups).
-/// 2. رفع الصلاحيات عبر PowerShell مع escape كامل للمسار.
-/// 3. فحص بديل عبر `runas` إذا فشل PowerShell.
+/// 1. فحص الصلاحيات عبر Integrity Level (S-1-16-*) فقط.
+/// 2. رفع الصلاحيات عبر PowerShell مع تمرير `--elevated`.
+/// 3. فحص بديل عبر cmd + PowerShell مع PID + انتظار ذكي.
 /// 4. انتظار ذكي لبدء العملية الجديدة (بدون تعليق).
 class WindowsElevation {
+  /// الوسيط الذي يُمرَّر للعملية المرفوعة حتى يتخطى C++ فحص الـ Mutex.
+  static const String _elevatedFlag = '--elevated';
+
   // ══════════════════════════════════════════════════════════════════
-  // isAdmin — فحص متعدد المستويات
+  // isAdmin — فحص Integrity Level
   // ══════════════════════════════════════════════════════════════════
 
   /// هل نعمل كمسؤول على Windows؟
   /// على غير Windows → true دائماً.
+  ///
+  /// ملاحظة مهمة: لا نفحص S-1-5-32-544 (Administrators group) لأنه يظهر
+  /// حتى في وضع UAC غير المرفوع (deny-only)، مما يعطي إيجابية كاذبة.
+  /// نعتمد فقط على Integrity Level:
+  ///   - S-1-16-12288 = High Integrity (مسؤول)
+  ///   - S-1-16-16384 = System Integrity
   static Future<bool> isAdmin() async {
     if (!Platform.isWindows) return true;
 
-    // المحاولة 1: net session (سريعة، لكن قد تفشل إذا كانت خدمة
-    // LanmanServer متوقفة)
+    // المحاولة 1: net session (سريعة)
     try {
-      final r = await Process.run('net', ['session'])
+      final r = await Process.run('net', ['session'], runInShell: false)
           .timeout(const Duration(seconds: 3));
       if (r.exitCode == 0) return true;
-    } catch (_) {
-      // تجاهل — جرّب المحاولة 2
-    }
+    } catch (_) {}
 
-    // المحاولة 2: whoami /groups — يتحقق من SID الإداري
+    // المحاولة 2: whoami /groups — فحص Integrity Level فقط
     try {
-      final r = await Process.run('whoami', ['/groups'])
+      final r = await Process.run('whoami', ['/groups'], runInShell: false)
           .timeout(const Duration(seconds: 3));
       if (r.exitCode == 0) {
         final out = (r.stdout as String).toUpperCase();
-        // S-1-16-12288 = High Integrity Level (مسؤول)
-        // S-1-16-16384 = System Integrity Level (نظام)
-        // S-1-5-32-544 = Administrators group
-        if (out.contains('S-1-16-12288') ||
-            out.contains('S-1-16-16384') ||
-            out.contains('S-1-5-32-544')) {
+        if (out.contains('S-1-16-12288') || out.contains('S-1-16-16384')) {
           return true;
         }
       }
-    } catch (_) {
-      // تجاهل — جرّب المحاولة 3
-    }
+    } catch (_) {}
 
-    // المحاولة 3: fsutil (متاح على كل Windows، يتطلب مسؤول)
+    // المحاولة 3: fsutil (يتطلب مسؤول)
     try {
-      final r = await Process.run('fsutil', ['dirty', 'query', 'C:'])
-          .timeout(const Duration(seconds: 3));
+      final r = await Process.run(
+        'fsutil',
+        ['dirty', 'query', 'C:'],
+        runInShell: false,
+      ).timeout(const Duration(seconds: 3));
       if (r.exitCode == 0) return true;
     } catch (_) {}
 
@@ -57,10 +61,11 @@ class WindowsElevation {
   }
 
   // ══════════════════════════════════════════════════════════════════
-  // requestElevationAndExit — رفع الصلاحيات
+  // requestElevationAndExit
   // ══════════════════════════════════════════════════════════════════
 
-  /// يطلب رفع الصلاحيات ويعيد تشغيل التطبيق، ثم يخرج من العملية الحالية.
+  /// يطلب رفع الصلاحيات ويعيد تشغيل التطبيق مع `--elevated`،
+  /// ثم يخرج من العملية الحالية.
   ///
   /// يعيد `false` إذا فشل الطلب (المستخدم رفض UAC أو فشل كل الأساليب).
   static Future<bool> requestElevationAndExit() async {
@@ -69,13 +74,19 @@ class WindowsElevation {
     final exePath = Platform.resolvedExecutable;
     if (exePath.isEmpty) return false;
 
-    // المحاولة 1: PowerShell مع Start-Process -Verb RunAs
+    // لا ترفع في وضع التطوير — resolvedExecutable قد يكون flutter_tester.exe
+    final lower = exePath.toLowerCase();
+    if (!lower.endsWith('.exe') || lower.contains('flutter_tester')) {
+      debugPrint('[elevation] dev mode detected — skipping elevation');
+      return true;
+    }
+
+    // المحاولة 1: PowerShell مباشرة
     if (await _tryPowerShell(exePath)) return true;
 
-    // المحاولة 2: cmd مع PowerShell (بديل إذا فشل powershell مباشرة)
+    // المحاولة 2: cmd + PowerShell (احتياطي)
     if (await _tryCmdPowerShell(exePath)) return true;
 
-    // فشل كل شيء
     return false;
   }
 
@@ -85,7 +96,7 @@ class WindowsElevation {
 
   static Future<bool> _tryPowerShell(String exePath) async {
     try {
-      // ✅ escape علامات الاقتباس المفردة لـ PowerShell
+      // escape علامات الاقتباس المفردة لـ PowerShell
       final escaped = exePath.replaceAll("'", "''");
 
       final r = await Process.run(
@@ -96,36 +107,41 @@ class WindowsElevation {
           '-ExecutionPolicy',
           'Bypass',
           '-Command',
-          "Start-Process -FilePath '$escaped' -Verb RunAs -PassThru | "
-              "Select-Object -ExpandProperty Id",
+          "Start-Process -FilePath '$escaped' "
+              "-ArgumentList '$_elevatedFlag' "
+              "-Verb RunAs -PassThru | Select-Object -ExpandProperty Id",
         ],
         runInShell: false,
       ).timeout(const Duration(seconds: 30));
 
       if (r.exitCode != 0) return false;
 
-      // ✅ تأكد أن العملية الجديدة بدأت (PID > 0)
       final pidStr = (r.stdout as String).trim();
       final pid = int.tryParse(pidStr);
       if (pid == null || pid <= 0) return false;
 
-      // ✅ انتظار ذكي: العملية بدأت، انتظر قليلاً ثم اخرج
       await _waitForNewProcessStart(pid);
       exit(0);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[elevation] _tryPowerShell failed: $e');
       return false;
     }
   }
 
   // ══════════════════════════════════════════════════════════════════
-  // المحاولة 2 — cmd + PowerShell (احتياطي)
+  // المحاولة 2 — cmd + PowerShell (احتياطي) — مع PID
   // ══════════════════════════════════════════════════════════════════
 
   static Future<bool> _tryCmdPowerShell(String exePath) async {
     try {
       final escaped = exePath.replaceAll('"', '""');
+
+      // نطلب من PowerShell إرجاع PID العملية الجديدة
       final cmd =
-          'powershell -NoProfile -Command "Start-Process -FilePath \\"$escaped\\" -Verb RunAs"';
+          'powershell -NoProfile -ExecutionPolicy Bypass -Command '
+          '"Start-Process -FilePath \\"$escaped\\" '
+          '-ArgumentList $_elevatedFlag '
+          '-Verb RunAs -PassThru | Select-Object -ExpandProperty Id"';
 
       final r = await Process.run(
         'cmd.exe',
@@ -135,48 +151,53 @@ class WindowsElevation {
 
       if (r.exitCode != 0) return false;
 
-      await Future.delayed(const Duration(milliseconds: 1000));
+      final pidStr = (r.stdout as String).trim();
+      final pid = int.tryParse(pidStr);
+      if (pid == null || pid <= 0) return false;
+
+      await _waitForNewProcessStart(pid);
       exit(0);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[elevation] _tryCmdPowerShell failed: $e');
       return false;
     }
   }
 
   // ══════════════════════════════════════════════════════════════════
-  // انتظار ذكي — لا يعلق، لكنه يتأكد أن العملية الجديدة حية
+  // انتظار ذكي — يتحقق من العمود الثاني (PID) بدقة
   // ══════════════════════════════════════════════════════════════════
 
   static Future<void> _waitForNewProcessStart(int pid) async {
-    // ننتظر حتى 2 ثانية، نتحقق كل 200ms
     const maxWait = Duration(seconds: 2);
     const checkInterval = Duration(milliseconds: 200);
     final deadline = DateTime.now().add(maxWait);
 
     while (DateTime.now().isBefore(deadline)) {
       try {
-        // tasklist /FI "PID eq <pid>" /NH — يتحقق إن كانت العملية حية
         final r = await Process.run(
           'tasklist',
           ['/FI', 'PID eq $pid', '/NH'],
+          runInShell: false,
         ).timeout(const Duration(seconds: 2));
 
         if (r.exitCode == 0) {
           final out = (r.stdout as String).trim();
-          if (out.isNotEmpty &&
-              !out.toLowerCase().contains('no tasks') &&
-              out.contains('$pid')) {
-            // العملية حية — انتظر 300ms إضافية لضمان الجاهزية
-            await Future.delayed(const Duration(milliseconds: 300));
-            return;
+          if (out.isNotEmpty && !out.toLowerCase().contains('no tasks')) {
+            // tasklist /NH يعيد: image_name  PID  session  ...
+            // نتحقق أن العمود الثاني == pid (وليس مجرد contains)
+            final fields = out.split(RegExp(r'\s+'));
+            if (fields.length >= 2 && fields[1] == '$pid') {
+              await Future.delayed(const Duration(milliseconds: 300));
+              return;
+            }
           }
         }
-      } catch (_) {
-        // تجاهل — استمر في الانتظار
-      }
+      } catch (_) {}
+
       await Future.delayed(checkInterval);
     }
 
-    // إذا انتهت المهلة، اخرج على أي حال (لأن PID كان صالحاً)
+    // إذا انتهت المهلة، اخرج على أي حال (PID كان صالحاً)
     await Future.delayed(const Duration(milliseconds: 500));
   }
 }
