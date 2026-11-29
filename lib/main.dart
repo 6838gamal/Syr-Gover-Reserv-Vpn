@@ -66,28 +66,23 @@ void main(List<String> args) async {
   // ── 4. VpnController ────────────────────────────────────────────────────
   _controller = VpnController(bridge);
 
-  // ── 5. سطح المكتب: System Tray + Hide on Close ──────────────────────────
+  // ── 5. سطح المكتب: غلاف MethodChannel (C++ يدير النافذة/الشريط) ─────────
   if (isDesktop) {
     try {
       await _desktop.initialize(
         onQuit: () async {
           debugPrint('[main] onQuit → disconnecting VPN');
-
-          // ✅ أولاً: أزل المستمع لتجنّب تحديث Tray أثناء الإغلاق
-          _controller.removeListener(_syncTrayWithVpn);
-
           try {
             await _controller.disconnect();
           } catch (e) {
             debugPrint('[main] disconnect on quit failed: $e');
           }
-
           try {
             await _desktop.dispose();
           } catch (e) {
             debugPrint('[main] desktop dispose on quit failed: $e');
           }
-          // لا exit هنا — DesktopManager سيتولى close + fallback
+          // لا exit هنا — C++ يتولى الإنهاء
         },
         onShow: () {
           debugPrint('[main] window shown from tray');
@@ -106,6 +101,7 @@ void main(List<String> args) async {
         },
       );
 
+      // ✅ مزامنة حالة VPN مع C++ (اختياري — C++ يحدّث تلقائياً)
       _controller.addListener(_syncTrayWithVpn);
       _syncTrayWithVpn();
     } catch (e, st) {
@@ -147,7 +143,7 @@ Future<void> _runTunnelMode() async {
 }
 
 // =============================================================================
-// _syncTrayWithVpn
+// _syncTrayWithVpn — no-op فعلياً (C++ يحدّث SystemTray)
 // =============================================================================
 
 void _syncTrayWithVpn() {
