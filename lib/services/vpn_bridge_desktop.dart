@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -32,6 +33,7 @@ class VpnBridgeDesktop implements VpnBridge {
   static const _connectTimeout = Duration(seconds: 15);
   static const _toolCheckTimeout = Duration(seconds: 5);
   static const _kickDebounceDuration = Duration(seconds: 3);
+  static const _disconnectTimeout = Duration(seconds: 5);
 
   bool get _isWindows => Platform.isWindows;
   bool get _isLinux => Platform.isLinux;
@@ -232,6 +234,9 @@ class VpnBridgeDesktop implements VpnBridge {
       }
 
       if (exitCode == 0) {
+        // ✅ احفظ الإعدادات على القرص للاستخدام لاحقاً
+        await _saveLastConfig(config);
+
         _emit(VpnState(
           status: VpnStatus.connected,
           activeConfigName: config.name,
@@ -537,6 +542,15 @@ class VpnBridgeDesktop implements VpnBridge {
         }
       }
 
+      // ✅ بديل: wg show (يعمل إذا كانت wireguard-tools مثبتة)
+      if (_isLinux) {
+        try {
+          final r = await Process.run('wg', ['show', name])
+              .timeout(const Duration(seconds: 5));
+          return r.exitCode == 0;
+        } catch (_) {}
+      }
+
       if (_isMacOS) {
         final r = await Process.run('ifconfig', [name])
             .timeout(const Duration(seconds: 5));
@@ -600,7 +614,11 @@ class VpnBridgeDesktop implements VpnBridge {
     ));
 
     try {
-      await _forceDown(activeName ?? _tunnelName ?? '');
+      // ✅ timeout خارجي — لا تنتظر أكثر من 5 ثوانٍ
+      await _forceDown(activeName ?? _tunnelName ?? '')
+          .timeout(_disconnectTimeout);
+    } on TimeoutException {
+      stderr.writeln('[VpnBridgeDesktop] disconnect timed out');
     } finally {
       if (_confPath != null) {
         try {
@@ -718,7 +736,6 @@ class VpnBridgeDesktop implements VpnBridge {
     return LinkHealth.good;
   }
 
-  // ✅ التنفيذ الصريح المطلوب لـ implements VpnBridge
   @override
   Stream<LinkHealth> get healthStream => const Stream.empty();
 
@@ -768,15 +785,77 @@ class VpnBridgeDesktop implements VpnBridge {
   @override
   Future<bool> openAppSettings() async => false;
 
+  // ------------------------------------------------------------------
+  // ✅ getLastConfig — يقرأ من الذاكرة ثم من القرص
+  // ------------------------------------------------------------------
   @override
   Future<Map<String, dynamic>?> getLastConfig() async {
-    if (_lastConfig == null) return null;
-    return _lastConfig!.toJson();
+    // 1. في الذاكرة أولاً
+    if (_lastConfig != null) return _lastConfig!.toJson();
+
+    // 2. اقرأ من ملف JSON على القرص
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final metaFile = File(p.join(dir.path, 'last_config.json'));
+      if (!await metaFile.exists()) return null;
+      final json = await metaFile.readAsString();
+      final map = jsonDecode(json) as Map<String, dynamic>;
+      _lastConfig = VpnConfig.fromMap(map);
+      return map;
+    } catch (e) {
+      stderr.writeln('[VpnBridgeDesktop] getLastConfig failed: $e');
+      return null;
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // ✅ configFromLastSaved — مطلوب لتطبيق VpnBridge
+  // ------------------------------------------------------------------
+  @override
+  Future<VpnConfig> configFromLastSaved() async {
+    if (_lastConfig != null) return _lastConfig!;
+
+    final map = await getLastConfig();
+    if (map == null) {
+      throw VpnException(
+        'لا توجد إعدادات محفوظة',
+        code: 'NO_LAST_CONFIG',
+      );
+    }
+    try {
+      return VpnConfig.fromMap(map);
+    } catch (e) {
+      throw VpnException(
+        'الإعدادات المحفوظة تالفة: $e',
+        code: 'INVALID_LAST_CONFIG',
+      );
+    }
   }
 
   @override
   Future<void> clearLastConfig() async {
     _lastConfig = null;
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final metaFile = File(p.join(dir.path, 'last_config.json'));
+      if (await metaFile.exists()) await metaFile.delete();
+    } catch (e) {
+      stderr.writeln('[VpnBridgeDesktop] clearLastConfig failed: $e');
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // ✅ _saveLastConfig — يحفظ على القرص
+  // ------------------------------------------------------------------
+  Future<void> _saveLastConfig(VpnConfig cfg) async {
+    _lastConfig = cfg;
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final metaFile = File(p.join(dir.path, 'last_config.json'));
+      await metaFile.writeAsString(jsonEncode(cfg.toJson()));
+    } catch (e) {
+      stderr.writeln('[VpnBridgeDesktop] _saveLastConfig failed: $e');
+    }
   }
 
   // ==================================================================
