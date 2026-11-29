@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">My VPN</string>
+    <string name="vpn_channel_name">VPN Connection</string>
+    <string name="vpn_channel_desc">Persistent notification while VPN is active</string>
+</resources>
