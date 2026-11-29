@@ -11,6 +11,7 @@ import 'models/vpn_state.dart';
 import 'services/vpn_bridge.dart';
 import 'services/vpn_bridge_factory.dart';
 import 'services/windows_elevation.dart';
+import 'services/background_bootstrap.dart';
 import 'desktop/desktop_manager.dart';
 
 // =============================================================================
@@ -26,6 +27,11 @@ final _desktop = DesktopManager();
 
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // ✅ جديد: تهيئة العمل في الخلفية على Android
+  //    (صلاحيات + JobScheduler + auto_start + إلغاء إعادة تشغيل معلقة)
+  //    لا تفعل شيئاً على Windows/Linux/macOS/Web.
+  await BackgroundBootstrap.initialize();
 
   final isDesktop = !kIsWeb &&
       (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
