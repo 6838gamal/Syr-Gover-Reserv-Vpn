@@ -1,3 +1,4 @@
+import 'dart:async' show Completer;
 import 'dart:io' show Platform, exit;
 
 import 'package:flutter/foundation.dart' show kIsWeb, debugPrint;
@@ -29,7 +30,13 @@ void main() async {
   final isDesktop = !kIsWeb &&
       (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
-  // ── Windows: elevation قبل أي شيء آخر ────────────────────────
+  // ── 1. وضع Tunnel: لا UI، لا Tray — فقط الجسر ───────────────────────────
+  if (isDesktop && Platform.executableArguments.contains('--tun')) {
+    await _runTunnelMode();
+    return;
+  }
+
+  // ── 2. Windows: elevation قبل أي شيء آخر ────────────────────────────────
   if (!kIsWeb && Platform.isWindows) {
     final admin = await WindowsElevation.isAdmin();
     if (!admin) {
@@ -43,7 +50,7 @@ void main() async {
     }
   }
 
-  // ── إنشاء الجسر ──────────────────────────────────────────────
+  // ── 3. إنشاء الجسر ──────────────────────────────────────────────────────
   final VpnBridge bridge = createVpnBridge();
 
   try {
@@ -56,10 +63,10 @@ void main() async {
     return;
   }
 
-  // ── VpnController ────────────────────────────────────────────
+  // ── 4. VpnController ────────────────────────────────────────────────────
   _controller = VpnController(bridge);
 
-  // ── سطح المكتب: System Tray + Hide on Close ─────────────────
+  // ── 5. سطح المكتب: System Tray + Hide on Close ──────────────────────────
   if (isDesktop) {
     try {
       await _desktop.initialize(
@@ -70,6 +77,12 @@ void main() async {
           } catch (e) {
             debugPrint('[main] disconnect on quit failed: $e');
           }
+          try {
+            await _desktop.dispose();
+          } catch (e) {
+            debugPrint('[main] desktop dispose on quit failed: $e');
+          }
+          exit(0);
         },
         onShow: () {
           debugPrint('[main] window shown from tray');
@@ -98,7 +111,7 @@ void main() async {
     }
   }
 
-  // ── تشغيل التطبيق ───────────────────────────────────────────
+  // ── 6. تشغيل التطبيق ────────────────────────────────────────────────────
   runApp(
     MultiProvider(
       providers: [
@@ -108,6 +121,31 @@ void main() async {
       child: const MyVpnApp(),
     ),
   );
+}
+
+// =============================================================================
+// _runTunnelMode — وضع خلفية بحت (--tun)
+// =============================================================================
+//
+// لا UI، لا Tray. يعمل الجسر ويبقى حياً لأن حلقة الرسائل في C++ تحافظ
+// على العملية. عند فشل الجسر نخرج بـ exit(1) حتى لا نعلّق.
+// =============================================================================
+
+Future<void> _runTunnelMode() async {
+  debugPrint('[tunnel] starting background tunnel mode');
+
+  final VpnBridge bridge = createVpnBridge();
+
+  try {
+    await bridge.init();
+    debugPrint('[tunnel] bridge initialized — staying alive');
+  } catch (e, st) {
+    debugPrint('[tunnel] bridge init failed: $e\n$st');
+    exit(1);
+  }
+
+  // ابقَ حياً — C++ message loop يحافظ على العملية
+  await Completer<void>().future;
 }
 
 // =============================================================================
