@@ -131,6 +131,15 @@ class VpnBridgeStub implements VpnBridge {
   @override
   Future<Map<String, dynamic>?> getLastConfig() async => null;
 
+  // ✅ جديد — مطلوب لتطبيق VpnBridge
+  @override
+  Future<VpnConfig> configFromLastSaved() async {
+    throw VpnException(
+      'VPN غير مدعوم على هذه المنصة',
+      code: 'UNSUPPORTED_PLATFORM',
+    );
+  }
+
   @override
   Future<void> clearLastConfig() async {}
 
