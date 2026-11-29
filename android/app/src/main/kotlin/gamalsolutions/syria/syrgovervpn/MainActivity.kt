@@ -48,10 +48,19 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         Log.d(TAG, "MainActivity.onResume")
+
+        // ✅ تفريغ أي طلب صلاحية VPN معلق (المستخدم عاد دون إجابة)
         if (pendingPermissionResult != null) {
-            Log.w(TAG, "onResume: releasing stale permission result")
+            Log.w(TAG, "onResume: releasing stale VPN permission result")
             try { pendingPermissionResult?.success(false) } catch (_: Throwable) {}
             pendingPermissionResult = null
+        }
+
+        // ✅ تفريغ أي طلب صلاحية إشعارات معلق
+        if (pendingNotifResult != null) {
+            Log.w(TAG, "onResume: releasing stale notification permission result")
+            try { pendingNotifResult?.success(false) } catch (_: Throwable) {}
+            pendingNotifResult = null
         }
     }
 
@@ -67,7 +76,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        Log.d(TAG, "MainActivity.onDestroy")
+        // ✅ لا نوقف الخدمة هنا — الخدمة foreground وتبقى بعد إغلاق التطبيق
+        Log.d(TAG, "MainActivity.onDestroy — VPN service kept alive")
         super.onDestroy()
     }
 
@@ -151,7 +161,7 @@ class MainActivity : FlutterActivity() {
                         }
                         "openAppSettings" -> handleOpenAppSettings(result)
 
-                        // ✅ جديدة
+                        // ✅ Health & Kill switch
                         "probeHealth" -> {
                             val health = MyVpnHealth.probeHealth()
                             Log.d(TAG, "probeHealth → $health")
