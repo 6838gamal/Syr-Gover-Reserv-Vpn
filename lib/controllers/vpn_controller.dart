@@ -10,7 +10,7 @@ import '../services/config_store.dart';
 import '../services/network_identity.dart';
 import '../services/session_persister.dart';
 import '../services/vpn_bridge.dart';
-import '../models/link_health.dart'; 
+import '../models/link_health.dart';
 
 class VpnController extends ChangeNotifier {
   final VpnBridge bridge;
@@ -52,7 +52,9 @@ class VpnController extends ChangeNotifier {
   set killSwitchEnabled(bool v) {
     _killSwitchEnabled = v;
     log('killSwitch = $v');
-    _syncKillSwitch(v && _linkHealth == LinkHealth.down);
+    final shouldBlock = v && _linkHealth == LinkHealth.down;
+    log('sync killSwitch → $shouldBlock (health=$_linkHealth)');
+    _syncKillSwitch(shouldBlock);
     notifyListeners();
   }
 
@@ -197,7 +199,7 @@ class VpnController extends ChangeNotifier {
   }
 
   // ===========================================================================
-  // تغيّر هوية الشبكة — استجابة فورية (بدون kick)
+  // تغيّر هوية الشبكة — استجابة فورية
   // ===========================================================================
 
   void _onNetworkIdentityChanged(String? key) {
@@ -209,8 +211,10 @@ class VpnController extends ChangeNotifier {
     if (!_autoReconnectEnabled) return;
     if (state.status != VpnStatus.connected) return;
 
-    // تغيّر الشبكة = بداية انقطاع محتمل. لا kick الآن.
-    // الـ watchdog سيتحقق عبر probeHealth() ويعلن good/down.
+    // ✅ أبلغ الجسر فوراً (لديه debounce داخلي) — يسرّع إعادة الاتصال
+    unawaited(_safeKick());
+
+    // ✅ ضع health في suspect — watchdog سيقرر
     _applyHealth(LinkHealth.suspect);
   }
 
@@ -233,7 +237,6 @@ class VpnController extends ChangeNotifier {
       return;
     }
 
-    // صحة النفق من الجسر (يدرك حالة النفق الفعلية، لا الإنترنت العام)
     LinkHealth h;
     try {
       h = await bridge.probeHealth();
@@ -242,7 +245,6 @@ class VpnController extends ChangeNotifier {
       h = LinkHealth.suspect;
     }
 
-    // تحديث networkKey إن لم يصلنا البث (fallback)
     final key = await NetworkIdentity.currentKey();
     if (key != null && key != _lastNetworkKey) {
       _lastNetworkKey = key;
@@ -352,6 +354,25 @@ class VpnController extends ChangeNotifier {
 
   Future<bool> connect(VpnConfig config) {
     return _serialize(() => _doConnect(config));
+  }
+
+  /// ✅ جديد — إعادة الاتصال بآخر إعدادات محفوظة.
+  /// يُستخدم من شريط النظام (Desktop) أو Autostart.
+  Future<bool> connectLastConfig() {
+    return _serialize(() async {
+      log('connectLastConfig requested');
+      try {
+        final cfg = await bridge.configFromLastSaved();
+        return await _doConnect(cfg);
+      } on VpnException catch (e) {
+        log('connectLastConfig failed: ${e.code} ${e.message}',
+            level: LogLevel.warn);
+        return false;
+      } catch (e) {
+        log('connectLastConfig error: $e', level: LogLevel.error);
+        return false;
+      }
+    });
   }
 
   Future<bool> _doConnect(VpnConfig config) async {
