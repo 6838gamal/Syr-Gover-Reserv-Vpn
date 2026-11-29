@@ -6,10 +6,18 @@ import 'package:provider/provider.dart';
 
 import 'app.dart';
 import 'controllers/vpn_controller.dart';
+import 'models/vpn_state.dart';
 import 'services/vpn_bridge.dart';
 import 'services/vpn_bridge_factory.dart';
 import 'services/windows_elevation.dart';
 import 'desktop/desktop_manager.dart';
+
+// =============================================================================
+// Globals — للوصول من DesktopManager callbacks
+// =============================================================================
+
+late VpnController _controller;
+final _desktop = DesktopManager();
 
 // =============================================================================
 // main()
@@ -48,15 +56,17 @@ void main() async {
     return;
   }
 
+  // ── VpnController ────────────────────────────────────────────
+  _controller = VpnController(bridge);
+
   // ── سطح المكتب: System Tray + Hide on Close ─────────────────
   if (isDesktop) {
     try {
-      await DesktopManager().initialize(
+      await _desktop.initialize(
         onQuit: () async {
-          // ✅ أوقف VPN قبل الخروج الكامل
           debugPrint('[main] onQuit → disconnecting VPN');
           try {
-            await bridge.disconnect();
+            await _controller.disconnect();
           } catch (e) {
             debugPrint('[main] disconnect on quit failed: $e');
           }
@@ -65,20 +75,23 @@ void main() async {
           debugPrint('[main] window shown from tray');
         },
         onToggleVpn: () async {
-          // ✅ اتصال/قطع من قائمة شريط النظام
           debugPrint('[main] toggle VPN from tray');
           try {
-            final connected = await bridge.isConnected();
-            if (connected) {
-              await bridge.disconnect();
+            if (_controller.state.status == VpnStatus.connected) {
+              await _controller.disconnect();
             } else {
-              await bridge.connectLastConfig();
+              await _controller.connectLastConfig();
             }
           } catch (e) {
             debugPrint('[main] toggle from tray failed: $e');
           }
         },
       );
+
+      // ✅ اربط حالة VPN بقائمة شريط النظام
+      _controller.addListener(_syncTrayWithVpn);
+      // مزامنة أولية
+      _syncTrayWithVpn();
     } catch (e, st) {
       debugPrint('[main] DesktopManager init failed: $e\n$st');
       // لا نُفشل التطبيق — يعمل بدون tray
@@ -90,13 +103,23 @@ void main() async {
     MultiProvider(
       providers: [
         Provider<VpnBridge>.value(value: bridge),
-        ChangeNotifierProvider<VpnController>(
-          create: (_) => VpnController(bridge),
-        ),
+        ChangeNotifierProvider<VpnController>.value(value: _controller),
       ],
       child: const MyVpnApp(),
     ),
   );
+}
+
+// =============================================================================
+// _syncTrayWithVpn — يُستدعى عند كل تغيّر في VpnController
+// =============================================================================
+
+void _syncTrayWithVpn() {
+  if (kIsWeb) return;
+  if (!(Platform.isWindows || Platform.isLinux || Platform.isMacOS)) return;
+
+  final connected = _controller.state.status == VpnStatus.connected;
+  _desktop.updateVpnState(connected: connected);
 }
 
 // =============================================================================
