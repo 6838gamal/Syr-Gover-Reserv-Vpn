@@ -21,6 +21,9 @@ class BootReceiver : BroadcastReceiver() {
         private const val TAG = "VPN_TAG"
         private const val AUTOSTART_CHANNEL_ID = "autostart_channel"
         private const val AUTOSTART_NOTIF_ID = 2001
+
+        // ✅ تأخير بعد الإقلاع لضمان استقرار النظام
+        private const val BOOT_STARTUP_DELAY_MS = 5_000L
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -28,6 +31,7 @@ class BootReceiver : BroadcastReceiver() {
 
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED,
+            "android.intent.action.LOCKED_BOOT_COMPLETED",
             Intent.ACTION_MY_PACKAGE_REPLACED,
             "android.intent.action.QUICKBOOT_POWERON",
             "com.htc.intent.action.QUICKBOOT_POWERON" -> handleAutostart(context, intent)
@@ -37,27 +41,72 @@ class BootReceiver : BroadcastReceiver() {
     }
 
     private fun handleAutostart(context: Context, intent: Intent) {
-        // 0) VPN نشط بالفعل؟ (نستخدم state بدل isRunning)
-        val currentState = VpnStateBus.snapshot()["state"] as? String
+        // ✅ goAsync لتفادي ANR إذا أضفنا تأخيراً
+        val pendingResult = goAsync()
+        val appContext = context.applicationContext
+
+        Thread {
+            try {
+                doHandleAutostart(appContext, intent)
+            } catch (e: Throwable) {
+                Log.e(TAG, "handleAutostart crashed", e)
+                NotificationErrorLogger.log(appContext, "BootReceiver/outer", e)
+            } finally {
+                try { pendingResult.finish() } catch (_: Throwable) {}
+            }
+        }.start()
+    }
+
+    private fun doHandleAutostart(context: Context, intent: Intent) {
+        // 0) تأخير بعد BOOT_COMPLETED (وليس بعد MY_PACKAGE_REPLACED)
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED ||
+            intent.action == "android.intent.action.LOCKED_BOOT_COMPLETED" ||
+            intent.action == "android.intent.action.QUICKBOOT_POWERON" ||
+            intent.action == "com.htc.intent.action.QUICKBOOT_POWERON") {
+            Log.d(TAG, "BootReceiver: delaying ${BOOT_STARTUP_DELAY_MS}ms for system stability")
+            try { Thread.sleep(BOOT_STARTUP_DELAY_MS) } catch (_: InterruptedException) {}
+        }
+
+        // 1) VPN نشط بالفعل؟ (نستخدم state بدل isRunning) — محمي
+        val currentState = try {
+            VpnStateBus.snapshot()["state"] as? String
+        } catch (e: Throwable) {
+            Log.w(TAG, "VpnStateBus.snapshot failed: ${e.message}")
+            null
+        }
         if (currentState == "connected" || currentState == "connecting") {
             Log.i(TAG, "VPN state=$currentState — لا حاجة لإعادة التشغيل")
             return
         }
 
-        // 1) Always-On VPN فعلي؟ (فحص ConnectivityManager بدل extra غير موجود)
+        // 2) Always-On VPN فعلي؟ (فحص ConnectivityManager)
         if (isVpnActive(context)) {
             Log.i(TAG, "VPN نشط على مستوى النظام (Always-On) — لا حاجة")
             return
         }
 
-        // 2) Auto-start مفعّل؟
-        if (!ConfigPersistence.isAutostartEnabled(context)) {
-            Log.i(TAG, "Auto-start معطّل")
+        // 3) Auto-start مفعّل؟ (نتحقق من المصدرين: ConfigPersistence + MyVpnApp)
+        val cpEnabled = try {
+            ConfigPersistence.isAutostartEnabled(context)
+        } catch (e: Throwable) {
+            Log.w(TAG, "ConfigPersistence.isAutostartEnabled failed", e)
+            false
+        }
+        val appEnabled = (context.applicationContext as? MyVpnApp)?.isAutoStartEnabled() ?: true
+
+        if (!cpEnabled && !appEnabled) {
+            Log.i(TAG, "Auto-start معطّل (cp=$cpEnabled, app=$appEnabled)")
             return
         }
+        Log.d(TAG, "Auto-start enabled (cp=$cpEnabled, app=$appEnabled)")
 
-        // 3) إعدادات محفوظة؟
-        val config = ConfigPersistence.loadLastConfig(context)
+        // 4) إعدادات محفوظة؟
+        val config = try {
+            ConfigPersistence.loadLastConfig(context)
+        } catch (e: Throwable) {
+            Log.w(TAG, "loadLastConfig failed", e)
+            null
+        }
         if (config == null) {
             Log.w(TAG, "لا توجد إعدادات محفوظة")
             NotificationErrorLogger.log(
@@ -67,7 +116,7 @@ class BootReceiver : BroadcastReceiver() {
         }
         Log.i(TAG, "loaded last config keys=${config.keys}")
 
-        // 4) صلاحية VPN؟
+        // 5) صلاحية VPN؟
         val prepareIntent = VpnService.prepare(context)
         if (prepareIntent != null) {
             Log.w(TAG, "صلاحية VPN غير ممنوحة — لن يبدأ auto-start")
@@ -79,11 +128,12 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
 
-        // 5) شغّل الخدمة
+        // 6) شغّل الخدمة
         Log.i(TAG, "بدء VPN تلقائياً")
         try {
             MyVpnService.start(context, config)
             Log.i(TAG, "MyVpnService.start dispatched OK")
+            (context.applicationContext as? MyVpnApp)?.recordStartAttempt()
         } catch (e: android.app.ForegroundServiceStartNotAllowedException) {
             Log.e(TAG, "ForegroundServiceStartNotAllowedException", e)
             NotificationErrorLogger.log(
@@ -95,6 +145,14 @@ class BootReceiver : BroadcastReceiver() {
         } catch (e: Throwable) {
             Log.e(TAG, "autostart failed", e)
             NotificationErrorLogger.log(context, "BootReceiver/start", e)
+
+            // ✅ شبكة أمان: جدولة إعادة تشغيل عبر Alarm
+            try {
+                ServiceRestartReceiver.scheduleAlarm(context, 2)
+                Log.i(TAG, "BootReceiver: scheduled restart fallback in 2min")
+            } catch (se: Throwable) {
+                Log.w(TAG, "BootReceiver: scheduleAlarm failed", se)
+            }
         }
     }
 
