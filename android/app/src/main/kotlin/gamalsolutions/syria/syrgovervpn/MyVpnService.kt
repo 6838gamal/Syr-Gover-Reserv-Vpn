@@ -136,9 +136,15 @@ class MyVpnService : VpnService() {
         fun stop(ctx: Context) {
             Log.d(TAG, "MyVpnService.stop")
             try {
-                ctx.startService(Intent(ctx, MyVpnService::class.java).apply {
+                val i = Intent(ctx, MyVpnService::class.java).apply {
                     action = ACTION_DISCONNECT
-                })
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    // ✅ استخدم startForegroundService لضمان التسليم من الخلفية
+                    ctx.startForegroundService(i)
+                } else {
+                    ctx.startService(i)
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "stop failed", e)
                 NotificationErrorLogger.log(ctx, "stop/startService", e)
@@ -176,11 +182,12 @@ class MyVpnService : VpnService() {
         Log.d(TAG, "onCreate")
         instance = this
         isRunning = true
-        appContext = applicationContext  // ← جديد
+        appContext = applicationContext
 
         try {
             createChannel()
-            startForegroundSafe(buildNotification("جارٍ الاتصال..."))
+            // ✅ نص محايد بدلاً من "جارٍ الاتصال..." لتفادي الالتباس عند START_STICKY
+            startForegroundSafe(buildNotification("الخدمة تعمل"))
             try { VpnStateBus.emit("connecting", null, null) } catch (_: Throwable) {}
         } catch (e: Throwable) {
             NotificationErrorLogger.log(this, "onCreate/startForeground", e)
@@ -211,6 +218,7 @@ class MyVpnService : VpnService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         Log.w(TAG, "onTaskRemoved — app swiped from recents")
         NotificationErrorLogger.log(this, "onTaskRemoved", null, "app removed from recents")
+        // ✅ لا نفعل شيئاً — الخدمة تبقى لأنها foreground و stopWithTask=false
         super.onTaskRemoved(rootIntent)
     }
 
@@ -224,6 +232,7 @@ class MyVpnService : VpnService() {
         tunnel = null
         lastArgs = null
         currentConfigName = null
+        // ✅ هنا stopSelf صحيح لأن الصلاحية سُحبت والنظام سيتوقف
         stopForegroundCompat()
         stopSelf()
         super.onRevoke()
@@ -245,13 +254,16 @@ class MyVpnService : VpnService() {
         tunnel = null
         instance = null
         isRunning = false
-        appContext = null                                    // ← جديد
-        currentTunnelState = Tunnel.State.DOWN               // ← جديد
+        appContext = null
+        currentTunnelState = Tunnel.State.DOWN
         try { VpnStateBus.reset() } catch (_: Throwable) {}
         stopForegroundCompat()
         super.onDestroy()
     }
 
+    // ------------------------------------------------------------------
+    // ✅ إعادة الاتصال التلقائي — بدون stopSelf
+    // ------------------------------------------------------------------
     private fun attemptAutoReconnect() {
         if (isDestroying) return
 
@@ -263,19 +275,17 @@ class MyVpnService : VpnService() {
         }
 
         if (savedConfig == null) {
-            Log.w(TAG, "autoReconnect: no saved config")
+            Log.w(TAG, "autoReconnect: no saved config — keeping service alive")
             NotificationErrorLogger.log(this, "autoReconnect", null, "no saved config")
-            stopForegroundCompat()
-            stopSelf()
-            return
+            updateNotification("غير متصل — لا توجد إعدادات محفوظة")
+            return   // ✅ بدون stopSelf
         }
 
         if (prepare(this) != null) {
             Log.w(TAG, "autoReconnect: VPN permission missing")
             NotificationErrorLogger.log(this, "autoReconnect", null, "VPN permission missing")
-            stopForegroundCompat()
-            stopSelf()
-            return
+            updateNotification("صلاحية VPN مطلوبة — افتح التطبيق")
+            return   // ✅ بدون stopSelf
         }
 
         Log.i(TAG, "autoReconnect: reconnecting with saved config")
@@ -288,11 +298,9 @@ class MyVpnService : VpnService() {
             intent.extras?.get(k)?.let { v -> args[k] = v }
         }
         if (args.isEmpty()) {
-            Log.e(TAG, "connect intent with no args")
-            NotificationErrorLogger.log(this, "handleConnectIntent/emptyArgs", null, "no extras")
-            try { VpnStateBus.emit("error", "no config args") } catch (_: Throwable) {}
-            stopForegroundCompat()
-            stopSelf()
+            Log.w(TAG, "connect intent with no args — attempting auto-reconnect")
+            // ✅ بدلاً من stopSelf — حاول إعادة الاتصال بالإعدادات المحفوظة
+            attemptAutoReconnect()
             return
         }
         connect(args)
@@ -317,12 +325,16 @@ class MyVpnService : VpnService() {
                 currentConfigName = null
                 try { VpnStateBus.emit("disconnected", null) } catch (_: Throwable) {}
                 try { ConfigPersistence.clearLastConfig(this@MyVpnService) } catch (_: Throwable) {}
+                // ✅ هنا stopSelf صحيح لأن المستخدم طلب الإيقاف
                 stopForegroundCompat()
                 stopSelf()
             }
         }
     }
 
+    // ------------------------------------------------------------------
+    // ✅ connect — بدون stopSelf عند الفشل (تبقى الخدمة حية)
+    // ------------------------------------------------------------------
     private fun connect(args: Map<String, Any>) {
         if (isDestroying) {
             Log.w(TAG, "connect called but service is being destroyed")
@@ -352,11 +364,10 @@ class MyVpnService : VpnService() {
                     Log.e(TAG, "prepare() returned non-null → permission missing")
                     NotificationErrorLogger.log(this@MyVpnService, "connect/prepare", null, "VPN permission missing")
                     try { VpnStateBus.emit("error", "صلاحية VPN مطلوبة") } catch (_: Throwable) {}
-                    updateNotification("صلاحية VPN مطلوبة")
+                    updateNotification("صلاحية VPN مطلوبة — افتح التطبيق")
                     lastArgs = null
                     currentConfigName = null
-                    stopForegroundCompat()
-                    stopSelf()
+                    // ✅ بدون stopSelf — تبقى الخدمة حية
                     return@launch
                 }
 
@@ -376,8 +387,7 @@ class MyVpnService : VpnService() {
                     updateNotification("إعدادات غير صالحة")
                     lastArgs = null
                     currentConfigName = null
-                    stopForegroundCompat()
-                    stopSelf()
+                    // ✅ بدون stopSelf
                     return@launch
                 }
 
@@ -402,12 +412,11 @@ class MyVpnService : VpnService() {
                     Log.e(TAG, "WireGuard setState(UP) FAILED after ${elapsed}ms", e)
                     NotificationErrorLogger.log(this@MyVpnService, "connect/setStateUp", e, "config=$currentConfigName")
                     try { VpnStateBus.emit("error", "فشل النفق: ${e.message}") } catch (_: Throwable) {}
-                    updateNotification("فشل الاتصال")
+                    updateNotification("فشل الاتصال — اضغط لإعادة المحاولة")
                     tunnel = null
                     lastArgs = null
                     currentConfigName = null
-                    stopForegroundCompat()
-                    stopSelf()
+                    // ✅ بدون stopSelf — الخدمة تبقى، الإشعار يبقى، المستخدم يستطيع إعادة المحاولة
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "connect failed", e)
@@ -420,8 +429,7 @@ class MyVpnService : VpnService() {
                 tunnel = null
                 lastArgs = null
                 currentConfigName = null
-                stopForegroundCompat()
-                stopSelf()
+                // ✅ بدون stopSelf
             } finally {
                 isConnecting = false
             }
@@ -431,8 +439,9 @@ class MyVpnService : VpnService() {
     internal fun reconnect() {
         Log.d(TAG, "reconnect()")
         val args = lastArgs ?: run {
-            Log.w(TAG, "reconnect: no lastArgs")
+            Log.w(TAG, "reconnect: no lastArgs — trying saved config")
             NotificationErrorLogger.log(this, "reconnect", null, "no lastArgs")
+            attemptAutoReconnect()
             return
         }
 
@@ -518,7 +527,24 @@ class MyVpnService : VpnService() {
         }
     }
 
+    // ✅ إشعار مع زر إيقاف وفتح التطبيق
     private fun buildNotification(text: String): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val openPending = PendingIntent.getActivity(
+            this, 0, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(this, MyVpnService::class.java).apply {
+            action = ACTION_DISCONNECT
+        }
+        val stopPending = PendingIntent.getService(
+            this, 1, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("My VPN")
             .setContentText(text)
@@ -528,19 +554,20 @@ class MyVpnService : VpnService() {
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(openPending)
+            .addAction(0, "إيقاف", stopPending)
             .build()
     }
 
     private fun startForegroundSafe(n: Notification) {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                // API 34+ → specialUse
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // ✅ API 29+ → مرّر type دائماً (وليس فقط API 34+)
                 startForeground(
                     NOTIF_ID, n,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 )
             } else {
-                // API 29-33 (وأقل) → بدون type (يعمل افتراضياً)
                 startForeground(NOTIF_ID, n)
             }
         } catch (e: Throwable) {
@@ -607,7 +634,7 @@ class WgTunnel(
 
     override fun onStateChange(newState: Tunnel.State) {
         _state = newState
-        MyVpnService.setTunnelState(newState)  // ← جديد: مزامنة لـ probeHealth
+        MyVpnService.setTunnelState(newState)  // مزامنة لـ probeHealth
         Log.d("VPN_TAG", "WgTunnel[$configName].onStateChange → $newState")
         try {
             when (newState) {
