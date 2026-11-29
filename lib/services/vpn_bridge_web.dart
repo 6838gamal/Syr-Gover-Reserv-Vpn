@@ -64,6 +64,15 @@ class VpnBridgeWeb implements VpnBridge {
     _controller.add(_state);
   }
 
+  // ✅ تنفيذ صريح — يضمن عدم الاعتماد على التنفيذ الافتراضي في الواجهة
+  @override
+  Future<void> connectLastConfig() async {
+    throw VpnException(
+      'VPN غير مدعوم في المتصفح',
+      code: 'UNSUPPORTED_PLATFORM',
+    );
+  }
+
   @override
   Future<bool> isConnected() async => false;
 
