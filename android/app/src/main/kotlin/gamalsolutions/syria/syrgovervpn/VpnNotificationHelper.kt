@@ -24,7 +24,7 @@ object VpnNotificationHelper {
 
         // زر إيقاف
         val stopIntent = Intent(context, MyVpnService::class.java).apply {
-            action = MyVpnService.ACTION_STOP
+            action = MyVpnService.ACTION_STOP   // ✅ الآن معرّف
         }
         val stopPi = PendingIntent.getService(
             context, 1, stopIntent,
@@ -34,8 +34,8 @@ object VpnNotificationHelper {
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setContentTitle("VPN is active")
             .setContentText("Your connection is secured")
-            .setSmallIcon(android.R.drawable.stat_sys_vpn_ic)
-            .setOngoing(true)                 // لا يمكن إزالته
+            .setSmallIcon(android.R.drawable.ic_lock_lock)   // ✅ مورد متاح
+            .setOngoing(true)
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
