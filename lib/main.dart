@@ -1,6 +1,6 @@
-import 'dart:io' show Platform;
+import 'dart:io' show Platform, exit;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, debugPrint;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -9,6 +9,7 @@ import 'controllers/vpn_controller.dart';
 import 'services/vpn_bridge.dart';
 import 'services/vpn_bridge_factory.dart';
 import 'services/windows_elevation.dart';
+import 'desktop/desktop_manager.dart';
 
 // =============================================================================
 // main()
@@ -16,6 +17,9 @@ import 'services/windows_elevation.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  final isDesktop = !kIsWeb &&
+      (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
   // ── Windows: elevation قبل أي شيء آخر ────────────────────────
   if (!kIsWeb && Platform.isWindows) {
@@ -26,7 +30,7 @@ void main() async {
         runApp(const _ElevationRequiredApp());
         return;
       }
-      // إذا وصلنا هنا، العملية الأصلية انتهت (exit(0) في requestElevationAndExit)
+      // العملية الأصلية انتهت — العملية الجديدة ستمر من هنا كمسؤول
       return;
     }
   }
@@ -42,6 +46,43 @@ void main() async {
       stack: st.toString(),
     ));
     return;
+  }
+
+  // ── سطح المكتب: System Tray + Hide on Close ─────────────────
+  if (isDesktop) {
+    try {
+      await DesktopManager().initialize(
+        onQuit: () async {
+          // ✅ أوقف VPN قبل الخروج الكامل
+          debugPrint('[main] onQuit → disconnecting VPN');
+          try {
+            await bridge.disconnect();
+          } catch (e) {
+            debugPrint('[main] disconnect on quit failed: $e');
+          }
+        },
+        onShow: () {
+          debugPrint('[main] window shown from tray');
+        },
+        onToggleVpn: () async {
+          // ✅ اتصال/قطع من قائمة شريط النظام
+          debugPrint('[main] toggle VPN from tray');
+          try {
+            final connected = await bridge.isConnected();
+            if (connected) {
+              await bridge.disconnect();
+            } else {
+              await bridge.connectLastConfig();
+            }
+          } catch (e) {
+            debugPrint('[main] toggle from tray failed: $e');
+          }
+        },
+      );
+    } catch (e, st) {
+      debugPrint('[main] DesktopManager init failed: $e\n$st');
+      // لا نُفشل التطبيق — يعمل بدون tray
+    }
   }
 
   // ── تشغيل التطبيق ───────────────────────────────────────────
@@ -103,6 +144,11 @@ class _ElevationRequiredApp extends StatelessWidget {
                   onPressed: () async {
                     await WindowsElevation.requestElevationAndExit();
                   },
+                ),
+                const SizedBox(height: 12),
+                TextButton(
+                  onPressed: () => exit(0),
+                  child: const Text('إغلاق التطبيق'),
                 ),
               ],
             ),
