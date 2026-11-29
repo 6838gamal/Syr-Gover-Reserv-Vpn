@@ -24,6 +24,38 @@ abstract class VpnBridge {
   Future<void> connect(VpnConfig config);
   Future<void> disconnect();
 
+  /// ✅ إعادة الاتصال بآخر إعدادات محفوظة.
+  ///
+  /// يُستخدم من:
+  /// - شريط النظام (DesktopManager.onToggleVpn)
+  /// - Autostart
+  /// - إعادة الاتصال التلقائي
+  ///
+  /// يرمي [VpnException] برمز `NO_LAST_CONFIG` إن لم توجد إعدادات.
+  ///
+  /// التنفيذ الافتراضي يعتمد على [configFromLastSaved] التي يجب أن
+  /// يطبّقها كل جسر حسب صيغة تخزينه.
+  Future<void> connectLastConfig() async {
+    final cfg = await configFromLastSaved();
+    await connect(cfg);
+  }
+
+  /// ✅ يحوّل آخر إعدادات محفوظة (getLastConfig) إلى VpnConfig.
+  ///
+  /// **كل جسر يجب أن يطبّقها** — لا يوجد تنفيذ افتراضي مفيد هنا
+  /// لأن صيغة التخزين تختلف بين Android (SharedPreferences)
+  /// وسطح المكتب (ملف JSON مثلاً).
+  ///
+  /// العقد:
+  /// - إن لم توجد إعدادات → يرمي [VpnException] برمز `NO_LAST_CONFIG`.
+  /// - إن وُجدت لكن تالفة → يرمي [VpnException] برمز `INVALID_LAST_CONFIG`.
+  Future<VpnConfig> configFromLastSaved() async {
+    throw VpnException(
+      'configFromLastSaved غير مطبّقة في هذا الجسر',
+      code: 'NOT_IMPLEMENTED',
+    );
+  }
+
   // ── الحالة ──────────────────────────────────────────────────
   Stream<VpnState> get stateStream;
   VpnState get currentState;
@@ -85,6 +117,10 @@ abstract class VpnBridge {
   Future<bool> clearNotificationErrorLog() async => false;
   Future<bool> isIgnoringBatteryOptimizations() async => false;
   Future<bool> openAppSettings() async => false;
+
+  /// ✅ يبقى كما هو — `Map?` — للتوافق مع الكود الحالي.
+  /// استخدم [configFromLastSaved] للحصول على VpnConfig.
   Future<Map<String, dynamic>?> getLastConfig() async => null;
+
   Future<void> clearLastConfig() async {}
 }
