@@ -155,6 +155,15 @@ class VpnBridgeWeb implements VpnBridge {
   @override
   Future<Map<String, dynamic>?> getLastConfig() async => null;
 
+  // ✅ جديد — مطلوب لتطبيق VpnBridge
+  @override
+  Future<VpnConfig> configFromLastSaved() async {
+    throw VpnException(
+      'VPN غير مدعوم في المتصفح — لا توجد إعدادات محفوظة',
+      code: 'UNSUPPORTED_PLATFORM',
+    );
+  }
+
   @override
   Future<void> clearLastConfig() async {}
 
