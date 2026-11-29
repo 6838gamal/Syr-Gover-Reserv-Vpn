@@ -14,7 +14,7 @@ import 'services/windows_elevation.dart';
 import 'desktop/desktop_manager.dart';
 
 // =============================================================================
-// Globals — للوصول من DesktopManager callbacks
+// Globals
 // =============================================================================
 
 late VpnController _controller;
@@ -24,14 +24,14 @@ final _desktop = DesktopManager();
 // main()
 // =============================================================================
 
-void main() async {
+void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
   final isDesktop = !kIsWeb &&
       (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
-  // ── 1. وضع Tunnel: لا UI، لا Tray — فقط الجسر ───────────────────────────
-  if (isDesktop && Platform.executableArguments.contains('--tun')) {
+  // ── 1. وضع Tunnel: لا UI، لا Tray ───────────────────────────────────────
+  if (isDesktop && args.contains('--tun')) {
     await _runTunnelMode();
     return;
   }
@@ -45,7 +45,7 @@ void main() async {
         runApp(const _ElevationRequiredApp());
         return;
       }
-      // العملية الأصلية انتهت — العملية الجديدة ستمر من هنا كمسؤول
+      // العملية الأصلية خرجت داخل requestElevationAndExit عبر exit(0)
       return;
     }
   }
@@ -72,17 +72,22 @@ void main() async {
       await _desktop.initialize(
         onQuit: () async {
           debugPrint('[main] onQuit → disconnecting VPN');
+
+          // ✅ أولاً: أزل المستمع لتجنّب تحديث Tray أثناء الإغلاق
+          _controller.removeListener(_syncTrayWithVpn);
+
           try {
             await _controller.disconnect();
           } catch (e) {
             debugPrint('[main] disconnect on quit failed: $e');
           }
+
           try {
             await _desktop.dispose();
           } catch (e) {
             debugPrint('[main] desktop dispose on quit failed: $e');
           }
-          exit(0);
+          // لا exit هنا — DesktopManager سيتولى close + fallback
         },
         onShow: () {
           debugPrint('[main] window shown from tray');
@@ -101,13 +106,10 @@ void main() async {
         },
       );
 
-      // ✅ اربط حالة VPN بقائمة شريط النظام
       _controller.addListener(_syncTrayWithVpn);
-      // مزامنة أولية
       _syncTrayWithVpn();
     } catch (e, st) {
       debugPrint('[main] DesktopManager init failed: $e\n$st');
-      // لا نُفشل التطبيق — يعمل بدون tray
     }
   }
 
@@ -125,10 +127,6 @@ void main() async {
 
 // =============================================================================
 // _runTunnelMode — وضع خلفية بحت (--tun)
-// =============================================================================
-//
-// لا UI، لا Tray. يعمل الجسر ويبقى حياً لأن حلقة الرسائل في C++ تحافظ
-// على العملية. عند فشل الجسر نخرج بـ exit(1) حتى لا نعلّق.
 // =============================================================================
 
 Future<void> _runTunnelMode() async {
@@ -149,7 +147,7 @@ Future<void> _runTunnelMode() async {
 }
 
 // =============================================================================
-// _syncTrayWithVpn — يُستدعى عند كل تغيّر في VpnController
+// _syncTrayWithVpn
 // =============================================================================
 
 void _syncTrayWithVpn() {
@@ -188,7 +186,8 @@ class _ElevationRequiredApp extends StatelessWidget {
                 const SizedBox(height: 20),
                 const Text(
                   'صلاحيات المسؤول مطلوبة',
-                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                  style:
+                      TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 12),
                 const Text(
@@ -246,7 +245,8 @@ class _BootstrapErrorApp extends StatelessWidget {
             children: [
               const Text(
                 'فشل بدء التشغيل',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                style:
+                    TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 12),
               Text(message, style: const TextStyle(color: Colors.redAccent)),
