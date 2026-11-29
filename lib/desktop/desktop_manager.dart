@@ -6,17 +6,10 @@ import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
+/// نوع callback غير متزامن يُنتظر فعلياً.
+typedef AsyncVoidCallback = Future<void> Function();
+
 /// مدير سطح المكتب: System Tray + Hide on Close + Launch at Startup.
-///
-/// المسؤوليات:
-/// - اعتراض زر الإغلاق (X) → إخفاء النافذة بدلاً من إنهاء العملية.
-/// - أيقونة في شريط النظام مع قائمة (فتح / اتصال-قطع / خروج كامل).
-/// - إخفاء/إظهار النافذة من شريط النظام.
-/// - بدء تلقائي عند تسجيل الدخول (اختياري).
-/// - استدعاء الـ callbacks المقدمة من main.dart عند الأحداث.
-///
-/// ملاحظة: هذا الملف لا يعمل على Android/iOS/Web — يُستدعى فقط
-/// عندما تكون المنصة Windows/Linux/macOS.
 class DesktopManager with TrayListener, WindowListener {
   static final DesktopManager _instance = DesktopManager._internal();
   factory DesktopManager() => _instance;
@@ -26,11 +19,10 @@ class DesktopManager with TrayListener, WindowListener {
   bool _quitting = false;
 
   // ── Callbacks من main.dart ──────────────────────────────────
-  VoidCallback? onQuitRequested;
+  AsyncVoidCallback? onQuitRequested;
   VoidCallback? onShowRequested;
   VoidCallback? onToggleVpnRequested;
 
-  // ── حالة VPN لعرضها في القائمة (اختياري) ────────────────────
   bool _vpnConnected = false;
 
   bool get _isDesktop =>
@@ -40,13 +32,8 @@ class DesktopManager with TrayListener, WindowListener {
   // initialize
   // ==================================================================
 
-  /// يُستدعى مرة واحدة في main() قبل runApp.
-  ///
-  /// [onQuit]         — عند اختيار "خروج كامل" من الشريط.
-  /// [onShow]         — عند إظهار النافذة من الشريط.
-  /// [onToggleVpn]    — عند اختيار "اتصال / قطع".
   Future<void> initialize({
-    required VoidCallback onQuit,
+    required AsyncVoidCallback onQuit,
     required VoidCallback onShow,
     required VoidCallback onToggleVpn,
   }) async {
@@ -63,11 +50,13 @@ class DesktopManager with TrayListener, WindowListener {
     // 1. تهيئة window_manager
     await windowManager.ensureInitialized();
 
+    // ✅ العنوان يطابق FindWindowW في C++
+    // ✅ الحجم يطابق Size(400, 700) في main.cpp لتجنّب وميض التحجيم
     const windowOptions = WindowOptions(
-      size: Size(900, 650),
-      minimumSize: Size(600, 450),
+      size: Size(400, 700),
+      minimumSize: Size(400, 700),
       center: true,
-      title: 'My VPN',
+      title: 'DefyxVPN',
       backgroundColor: Colors.transparent,
       skipTaskbar: false,
       titleBarStyle: TitleBarStyle.normal,
@@ -90,10 +79,9 @@ class DesktopManager with TrayListener, WindowListener {
       await _setupTray();
     } catch (e, st) {
       debugPrint('[DesktopManager] tray setup failed: $e\n$st');
-      // لا نُفشل التطبيق — يعمل بدون tray
     }
 
-    // 5. إعداد بدء التشغيل التلقائي (لا يُفعَّل تلقائياً)
+    // 5. بدء التشغيل التلقائي (لا يُفعَّل تلقائياً)
     try {
       await _setupLaunchAtStartup();
     } catch (e) {
@@ -115,22 +103,19 @@ class DesktopManager with TrayListener, WindowListener {
       await trayManager.setIcon(iconPath);
     } catch (e) {
       debugPrint('[DesktopManager] setIcon failed ($iconPath): $e');
-      // جرّب أيقونة بديلة
       try {
         await trayManager.setIcon('assets/icons/tray_icon.png');
       } catch (_) {}
     }
 
-    await trayManager.setToolTip('My VPN');
+    await trayManager.setToolTip('DefyxVPN');
     await _rebuildMenu();
   }
 
   String _resolveTrayIconPath() {
     if (Platform.isWindows) {
-      // Windows يفضّل .ico
       return 'assets/icons/tray_icon.ico';
     }
-    // Linux/macOS يفضّلان .png (Template على macOS)
     if (Platform.isMacOS) {
       return 'assets/icons/tray_iconTemplate.png';
     }
@@ -140,27 +125,19 @@ class DesktopManager with TrayListener, WindowListener {
   Future<void> _rebuildMenu() async {
     final menu = Menu(
       items: [
-        MenuItem(
-          key: 'show',
-          label: 'فتح التطبيق',
-        ),
+        MenuItem(key: 'show', label: 'فتح التطبيق'),
         MenuItem.separator(),
         MenuItem(
           key: 'toggle_vpn',
           label: _vpnConnected ? 'قطع الاتصال' : 'اتصال',
         ),
         MenuItem.separator(),
-        MenuItem(
-          key: 'quit',
-          label: 'خروج كامل',
-        ),
+        MenuItem(key: 'quit', label: 'خروج كامل'),
       ],
     );
     await trayManager.setContextMenu(menu);
   }
 
-  /// يُستدعى من main.dart/VpnController عند تغير حالة VPN
-  /// لتحديث نص القائمة وأداة الشريط.
   Future<void> updateVpnState({required bool connected}) async {
     if (!_isDesktop || !_initialized) return;
     if (_vpnConnected == connected) return;
@@ -169,7 +146,7 @@ class DesktopManager with TrayListener, WindowListener {
     try {
       await _rebuildMenu();
       await trayManager.setToolTip(
-        connected ? 'My VPN — متصل' : 'My VPN — غير متصل',
+        connected ? 'DefyxVPN — متصل' : 'DefyxVPN — غير متصل',
       );
     } catch (e) {
       debugPrint('[DesktopManager] updateVpnState failed: $e');
@@ -182,15 +159,12 @@ class DesktopManager with TrayListener, WindowListener {
 
   Future<void> _setupLaunchAtStartup() async {
     launchAtStartup.setup(
-      appName: 'My VPN',
+      appName: 'DefyxVPN',
       appPath: Platform.resolvedExecutable,
-      // packageName مطلوب على macOS فقط
-      packageName: Platform.isMacOS ? 'com.example.myvpn' : null,
+      packageName: Platform.isMacOS ? 'com.example.defyxvpn' : null,
     );
   }
 
-  /// تفعيل/تعطيل بدء التشغيل التلقائي.
-  /// يُستدعى من واجهة الإعدادات.
   Future<bool> setLaunchAtStartup(bool enabled) async {
     if (!_isDesktop) return false;
     try {
@@ -223,13 +197,11 @@ class DesktopManager with TrayListener, WindowListener {
 
   @override
   void onTrayIconMouseDown() {
-    // نقرة يسرى → إظهار/إخفاء النافذة
     _toggleWindowVisibility();
   }
 
   @override
   void onTrayIconRightMouseDown() {
-    // نقرة يمنى → إظهار القائمة
     trayManager.popUpContextMenu();
   }
 
@@ -254,31 +226,19 @@ class DesktopManager with TrayListener, WindowListener {
 
   @override
   void onWindowClose() {
-    // ✅ اعتراض الإغلاق → إخفاء بدلاً من إنهاء
-    if (_quitting) {
-      // خروج حقيقي — اسمح بالإغلاق
-      return;
-    }
+    if (_quitting) return;
     debugPrint('[DesktopManager] window close → hiding to tray');
     _hideWindow();
   }
 
   @override
-  void onWindowMinimize() {
-    // التصغير العادي — لا نخفي لشريط النظام (يمكن للمستخدم فعله يدوياً)
-    // إذا أردت الإخفاء التلقائي عند التصغير، ألغِ التعليق:
-    // _hideWindow();
-  }
+  void onWindowMinimize() {}
 
   @override
-  void onWindowFocus() {
-    // لا شيء
-  }
+  void onWindowFocus() {}
 
   @override
-  void onWindowBlur() {
-    // لا شيء
-  }
+  void onWindowBlur() {}
 
   @override
   void onWindowMaximize() {}
@@ -298,7 +258,7 @@ class DesktopManager with TrayListener, WindowListener {
   void onWindowDestroy() {}
 
   // ==================================================================
-  // Helpers — Window visibility
+  // Helpers
   // ==================================================================
 
   Future<void> _showWindow() async {
@@ -338,7 +298,7 @@ class DesktopManager with TrayListener, WindowListener {
   }
 
   // ==================================================================
-  // Quit
+  // Quit — ينتظر onQuitRequested فعلياً
   // ==================================================================
 
   Future<void> _quit() async {
@@ -346,16 +306,19 @@ class DesktopManager with TrayListener, WindowListener {
     _quitting = true;
     debugPrint('[DesktopManager] quit requested — disconnecting VPN first');
 
-    // 1. استدعِ onQuit (يقطع VPN)
+    // 1. انتظر onQuitRequested (يقطع VPN + ينظّف المستمعين)
     try {
-      onQuitRequested?.call();
-      // انتظر قليلاً لقطع الاتصال (لا تعلق طويلاً)
-      await Future.delayed(const Duration(milliseconds: 800));
+      await onQuitRequested?.call();
     } catch (e) {
       debugPrint('[DesktopManager] onQuit error: $e');
     }
 
-    // 2. نظّف المستمعين
+    // 2. حدّث الأداة قبل إغلاق الشريط
+    try {
+      await updateVpnState(connected: false);
+    } catch (_) {}
+
+    // 3. نظّف المستمعين + الشريط
     try {
       windowManager.removeListener(this);
       trayManager.removeListener(this);
@@ -364,7 +327,7 @@ class DesktopManager with TrayListener, WindowListener {
       debugPrint('[DesktopManager] cleanup error: $e');
     }
 
-    // 3. اسمح بالإغلاق ثم أغلق
+    // 4. اسمح بالإغلاق ثم أغلق — C++ سيتولى إنهاء حلقة الرسائل
     try {
       await windowManager.setPreventClose(false);
       await windowManager.close();
@@ -372,13 +335,13 @@ class DesktopManager with TrayListener, WindowListener {
       debugPrint('[DesktopManager] close error: $e');
     }
 
-    // 4. خروج احتياطي — إذا لم يُغلق
-    try {
+    // 5. خروج احتياطي إذا لم يُغلق خلال 2 ثانية
+    Future.delayed(const Duration(seconds: 2), () {
+      debugPrint('[DesktopManager] fallback exit(0)');
       exit(0);
-    } catch (_) {}
+    });
   }
 
-  /// للاستخدام من واجهة الإعدادات — خروج كامل مبرمج.
   Future<void> quitApp() => _quit();
 
   // ==================================================================
