@@ -144,6 +144,8 @@ class MainActivity : FlutterActivity() {
                         "setAutostart" -> {
                             val enabled = call.argument<Boolean>("enabled") ?: false
                             ConfigPersistence.setAutostart(this, enabled)
+                            // ✅ زامن مع MyVpnApp حتى يقرأها BootReceiver/ServiceRestart
+                            (application as? MyVpnApp)?.setAutoStart(enabled)
                             result.success(null)
                         }
                         "clearLastConfig" -> {
@@ -177,6 +179,79 @@ class MainActivity : FlutterActivity() {
                             val active = MyVpnHealth.isKillSwitchActive(applicationContext)
                             Log.d(TAG, "isKillSwitchActive → $active")
                             result.success(active)
+                        }
+
+                        // ============================================================
+                        // ✅ جديد: Watchdog (JobScheduler)
+                        // ============================================================
+                        "scheduleJobWatchdog" -> {
+                            Log.d(TAG, "scheduleJobWatchdog")
+                            (application as? MyVpnApp)?.ensureWatchdogScheduled()
+                            result.success(true)
+                        }
+                        "cancelJobWatchdog" -> {
+                            Log.d(TAG, "cancelJobWatchdog")
+                            (application as? MyVpnApp)?.cancelWatchdog()
+                            result.success(true)
+                        }
+
+                        // ============================================================
+                        // ✅ جديد: إعادة تشغيل مجدولة عبر AlarmManager
+                        // ============================================================
+                        "scheduleRestart" -> {
+                            val minutes = call.argument<Int>("minutes") ?: 15
+                            Log.d(TAG, "scheduleRestart minutes=$minutes")
+                            ServiceRestartReceiver.scheduleAlarm(this, minutes)
+                            result.success(true)
+                        }
+                        "cancelRestart" -> {
+                            Log.d(TAG, "cancelRestart")
+                            ServiceRestartReceiver.cancelAlarm(this)
+                            result.success(true)
+                        }
+
+                        // ============================================================
+                        // ✅ جديد: Autostart settings (Xiaomi/Huawei/Oppo/Vivo/...)
+                        // ============================================================
+                        "openAutoStartSettings" -> {
+                            Log.d(TAG, "openAutoStartSettings")
+                            result.success(openAutoStartSettingsInternal())
+                        }
+
+                        // ============================================================
+                        // ✅ جديد: استثناء البطارية (حوار مباشر)
+                        // ============================================================
+                        "requestIgnoreBatteryOptimization" -> {
+                            Log.d(TAG, "requestIgnoreBatteryOptimization")
+                            try {
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                        Uri.parse("package:$packageName")
+                                    )
+                                )
+                                result.success(true)
+                            } catch (e: Exception) {
+                                Log.e(TAG, "requestIgnoreBatteryOptimization failed", e)
+                                NotificationErrorLogger.log(
+                                    this, "requestIgnoreBatteryOptimization", e
+                                )
+                                result.success(false)
+                            }
+                        }
+
+                        // ============================================================
+                        // ✅ جديد: auto_start موحّد (مرجع واحد MyVpnApp)
+                        // ============================================================
+                        "setAutoStartUnified" -> {
+                            val enabled = call.argument<Boolean>("enabled") ?: true
+                            (application as? MyVpnApp)?.setAutoStart(enabled)
+                            result.success(true)
+                        }
+                        "getAutoStartUnified" -> {
+                            result.success(
+                                (application as? MyVpnApp)?.isAutoStartEnabled() ?: true
+                            )
                         }
 
                         else -> {
@@ -445,6 +520,91 @@ class MainActivity : FlutterActivity() {
             Log.e(TAG, "openAppSettings failed", e)
             NotificationErrorLogger.log(this, "handleOpenAppSettings", e)
             result.success(false)
+        }
+    }
+
+    // ============================================================
+    // ✅ جديد: فتح شاشة Autostart على الأجهزة الصينية
+    // ============================================================
+    /**
+     * فتح شاشة Autostart على أجهزة Xiaomi/Huawei/Oppo/Vivo/Meizu/Samsung/Asus.
+     * لا يوجد API موحد — نحاول كل أسماء المكونات المعروفة.
+     * @return true إذا نجح فتح أي شاشة، false إذا فشل الكل (يُفتح بدلاً منها صفحة تفاصيل التطبيق).
+     */
+    private fun openAutoStartSettingsInternal(): Boolean {
+        val componentNames = listOf(
+            // Xiaomi / MIUI
+            "com.miui.securitycenter" to
+                "com.miui.permcenter.autostart.AutoStartManagementActivity",
+            "com.miui.securitycenter" to
+                "com.miui.powercenter.PowerSettings",
+            // Huawei / EMUI / HarmonyOS
+            "com.huawei.systemmanager" to
+                "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            "com.huawei.systemmanager" to
+                "com.huawei.systemmanager.optimize.process.ProtectActivity",
+            "com.huawei.systemmanager" to
+                "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity",
+            // Oppo / ColorOS
+            "com.coloros.safecenter" to
+                "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+            "com.coloros.safecenter" to
+                "com.coloros.safecenter.startupapp.StartupAppListActivity",
+            "com.oppo.safe" to
+                "com.oppo.safe.permission.startup.StartupAppListActivity",
+            // Vivo / Funtouch / OriginOS
+            "com.vivo.permissionmanager" to
+                "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+            "com.iqoo.secure" to
+                "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity",
+            "com.iqoo.secure" to
+                "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager",
+            // Letv
+            "com.letv.android.letvsafe" to
+                "com.letv.android.letvsafe.AutobootManageActivity",
+            // Asus
+            "com.asus.mobilemanager" to
+                "com.asus.mobilemanager.entry.FunctionActivity",
+            // Meizu
+            "com.meizu.safe" to
+                "com.meizu.safe.permission.SmartBGActivity",
+            // Samsung
+            "com.samsung.android.lool" to
+                "com.samsung.android.sm.ui.battery.BatteryActivity",
+            "com.samsung.android.sm" to
+                "com.samsung.android.sm.ui.battery.BatteryActivity"
+        )
+
+        for ((pkg, cls) in componentNames) {
+            try {
+                val intent = Intent().apply {
+                    component = android.content.ComponentName(pkg, cls)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (packageManager.resolveActivity(intent, 0) != null) {
+                    startActivity(intent)
+                    Log.d(TAG, "opened autostart: $pkg/$cls")
+                    return true
+                }
+            } catch (_: Exception) {
+                // جرّب المكوّن التالي
+            }
+        }
+
+        // Fallback: صفحة تفاصيل التطبيق
+        return try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+            )
+            Log.d(TAG, "opened app details (autostart fallback)")
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "openAutoStartSettingsInternal failed", e)
+            NotificationErrorLogger.log(this, "openAutoStartSettingsInternal", e)
+            false
         }
     }
 }
