@@ -12,11 +12,16 @@ object ConfigPersistence {
     private const val TAG = "VPN_TAG"
     private const val PREFS_ENCRYPTED = "vpn_prefs_encrypted"
     private const val PREFS_PLAIN = "vpn_prefs_plain"
+    private const val PREFS_ENCRYPTED_FALLBACK = "${PREFS_ENCRYPTED}_plain"
     private const val KEY_LAST = "last_config"
-    private const val KEY_AUTOSTART = "autostart"
+
+    // ✅ لم نعد نحتفظ بمفتاح autostart هنا — المصدر الوحيد هو MyVpnApp.
 
     @Volatile private var cachedEncrypted: SharedPreferences? = null
     @Volatile private var cachedPlain: SharedPreferences? = null
+
+    // ✅ تثبيت وضع التخزين عند أول استدعاء لمنع التضارب
+    @Volatile private var prefsMode: String? = null  // "encrypted" أو "plain"
 
     private fun encryptedPrefs(ctx: Context): SharedPreferences {
         cachedEncrypted?.let { return it }
@@ -37,7 +42,7 @@ object ConfigPersistence {
         }
     }
 
-    /// ✅ prefs عادية — تعمل دائماً، حتى قبل فتح القفل
+    /// prefs عادية — تعمل دائماً، حتى قبل فتح القفل
     private fun plainPrefs(ctx: Context): SharedPreferences {
         cachedPlain?.let { return it }
         synchronized(this) {
@@ -48,16 +53,38 @@ object ConfigPersistence {
         }
     }
 
+    /**
+     * ✅ تم الإصلاح: نثبت الوضع عند أول استدعاء حتى لا نكتب في مكان ونقرأ من آخر.
+     */
     private fun safeEncryptedPrefs(ctx: Context): SharedPreferences {
+        when (prefsMode) {
+            "encrypted" -> {
+                return try { encryptedPrefs(ctx) }
+                catch (e: Throwable) {
+                    Log.e(TAG, "safeEncryptedPrefs: encrypted mode but failed — fallback", e)
+                    ctx.getSharedPreferences(PREFS_ENCRYPTED_FALLBACK, Context.MODE_PRIVATE)
+                }
+            }
+            "plain" -> {
+                return ctx.getSharedPreferences(PREFS_ENCRYPTED_FALLBACK, Context.MODE_PRIVATE)
+            }
+        }
+
+        // أول استدعاء — جرّب التشفير
         return try {
-            encryptedPrefs(ctx)
+            val p = encryptedPrefs(ctx)
+            prefsMode = "encrypted"
+            p
         } catch (e: Throwable) {
             Log.e(TAG, "EncryptedSharedPreferences failed, falling back to plain prefs", e)
-            NotificationErrorLogger.log(
-                ctx, "ConfigPersistence/safeEncryptedPrefs", e,
-                "fallback to plain prefs for encrypted data"
-            )
-            ctx.getSharedPreferences("${PREFS_ENCRYPTED}_plain", Context.MODE_PRIVATE)
+            try {
+                NotificationErrorLogger.log(
+                    ctx, "ConfigPersistence/safeEncryptedPrefs", e,
+                    "fallback to plain prefs for encrypted data"
+                )
+            } catch (_: Throwable) {}
+            prefsMode = "plain"
+            ctx.getSharedPreferences(PREFS_ENCRYPTED_FALLBACK, Context.MODE_PRIVATE)
         }
     }
 
@@ -87,9 +114,32 @@ object ConfigPersistence {
         }
     }
 
+    /**
+     * ✅ تم الإصلاح: نقرأ من المشفر أولاً، ثم من fallback إذا لزم.
+     *    هذا يضمن ألا نفقد الإعدادات إذا تغيّر وضع التخزين بين الجلسات.
+     */
     fun loadLastConfig(ctx: Context): Map<String, Any>? {
+        // جرّب المشفر أولاً (أو الوضع المثبت)
+        var raw: String? = null
+        try {
+            raw = safeEncryptedPrefs(ctx).getString(KEY_LAST, null)
+        } catch (e: Throwable) {
+            Log.w(TAG, "loadLastConfig: primary read failed", e)
+        }
+
+        // إذا لم يوجد، جرّب fallback
+        if (raw == null) {
+            try {
+                raw = ctx.getSharedPreferences(PREFS_ENCRYPTED_FALLBACK, Context.MODE_PRIVATE)
+                    .getString(KEY_LAST, null)
+            } catch (e: Throwable) {
+                Log.w(TAG, "loadLastConfig: fallback read failed", e)
+            }
+        }
+
+        if (raw == null) return null
+
         return try {
-            val raw = safeEncryptedPrefs(ctx).getString(KEY_LAST, null) ?: return null
             val json = JSONObject(raw)
             val map = mutableMapOf<String, Any>()
             json.keys().forEach { k ->
@@ -119,6 +169,11 @@ object ConfigPersistence {
     fun clearLastConfig(ctx: Context) {
         try {
             safeEncryptedPrefs(ctx).edit().remove(KEY_LAST).apply()
+            // نظّف fallback أيضاً
+            try {
+                ctx.getSharedPreferences(PREFS_ENCRYPTED_FALLBACK, Context.MODE_PRIVATE)
+                    .edit().remove(KEY_LAST).apply()
+            } catch (_: Throwable) {}
             Log.d(TAG, "clearLastConfig done")
         } catch (e: Exception) {
             Log.e(TAG, "clearLastConfig failed", e)
@@ -127,13 +182,14 @@ object ConfigPersistence {
     }
 
     // ------------------------------------------------------------------
-    // Auto-start (✅ الآن في plain prefs — لا يفشل عند Boot)
+    // Auto-start — ✅ الآن مفوّض بالكامل إلى MyVpnApp (مصدر واحد)
     // ------------------------------------------------------------------
 
     fun setAutostart(ctx: Context, enabled: Boolean) {
         try {
-            plainPrefs(ctx).edit().putBoolean(KEY_AUTOSTART, enabled).apply()
-            Log.d(TAG, "setAutostart: $enabled (plain)")
+            // اكتب في MyVpnApp فقط — هو مصدر الحقيقة
+            (ctx.applicationContext as? MyVpnApp)?.setAutoStart(enabled)
+            Log.d(TAG, "setAutostart: $enabled (via MyVpnApp)")
         } catch (e: Exception) {
             Log.e(TAG, "setAutostart failed", e)
             NotificationErrorLogger.log(ctx, "ConfigPersistence/setAutostart", e)
@@ -142,10 +198,10 @@ object ConfigPersistence {
 
     fun isAutostartEnabled(ctx: Context): Boolean {
         return try {
-            plainPrefs(ctx).getBoolean(KEY_AUTOSTART, false)
+            (ctx.applicationContext as? MyVpnApp)?.isAutoStartEnabled() ?: true
         } catch (e: Exception) {
             Log.e(TAG, "isAutostartEnabled failed", e)
-            false
+            true
         }
     }
 }
