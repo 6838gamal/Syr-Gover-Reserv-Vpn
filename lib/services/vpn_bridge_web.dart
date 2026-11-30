@@ -64,6 +64,18 @@ class VpnBridgeWeb implements VpnBridge {
     _controller.add(_state);
   }
 
+  /// ✅ إعادة تشغيل النفق — غير مدعومة على الويب.
+  ///
+  /// نرمي VpnException بنفس أسلوب connectLastConfig
+  /// حتى يعرف المستدعي أن العملية غير ممكنة (بدلاً من no-op صامت).
+  @override
+  Future<void> kick() async {
+    throw VpnException(
+      'VPN غير مدعوم في المتصفح',
+      code: 'UNSUPPORTED_PLATFORM',
+    );
+  }
+
   // ✅ تنفيذ صريح — يضمن عدم الاعتماد على التنفيذ الافتراضي في الواجهة
   @override
   Future<void> connectLastConfig() async {
