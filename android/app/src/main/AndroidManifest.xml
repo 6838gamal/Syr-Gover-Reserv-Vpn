@@ -17,7 +17,8 @@
          الخدمة الأمامية (VPN)
          ============================================================ -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- ✅ FIX: أضف صلاحية connectedDevice (بدل specialUse) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
 
     <!-- ============================================================
          البقاء حياً
@@ -85,12 +86,14 @@
             </intent-filter>
         </activity>
 
-        <!-- MyVpnService -->
+        <!-- ============================================================
+             ✅ FIX: MyVpnService — connectedDevice بدل specialUse
+             ============================================================ -->
         <service
             android:name=".MyVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:exported="false"
-            android:foregroundServiceType="specialUse"
+            android:foregroundServiceType="connectedDevice"
             android:stopWithTask="false">
 
             <intent-filter>
@@ -101,6 +104,7 @@
                 android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
                 android:value="true" />
 
+            <!-- ✅ أبقِ هذه الخاصية (لا تؤذي، وقد تفيد على بعض الأجهزة) -->
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="vpn" />
@@ -153,6 +157,15 @@
         <!-- BootJobService -->
         <service
             android:name=".BootJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true" />
+
+        <!-- ============================================================
+             ✅ NEW: RestartJobService — شبكة أمان عبر JobScheduler
+             يعمل حتى لو مُنع startForegroundService من BroadcastReceiver
+             ============================================================ -->
+        <service
+            android:name=".RestartJobService"
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="true" />
 
