@@ -26,7 +26,7 @@ class SessionPersister {
     if (ms == null || name == null) return null;
     return (
       since: DateTime.fromMillisecondsSinceEpoch(ms),
-      configName: name as String, // ← صريح لتجنب dynamic
+      configName: name, // ✅ type promotion: name أصبح String تلقائياً
     );
   }
 }
