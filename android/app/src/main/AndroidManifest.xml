@@ -29,10 +29,6 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-
-    <!-- JobScheduler لمراقبة الخدمة -->
-    <uses-permission android:name="android.permission.BIND_JOB_SERVICE" />
 
     <!-- ============================================================
          queries — للتحقق من الحزم والإعدادات (Android 11+)
@@ -47,7 +43,7 @@
         <intent>
             <action android:name="android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
         </intent>
-        <!-- للتحقق من Autostart على Xiaomi/Huawei (لا يعمل دائماً، لكنه لا يضر) -->
+        <!-- للتحقق من Autostart على Xiaomi/Huawei -->
         <package android:name="com.miui.securitycenter" />
         <package android:name="com.huawei.systemmanager" />
         <package android:name="com.coloros.safecenter" />
@@ -128,10 +124,8 @@
             android:permission="android.permission.RECEIVE_BOOT_COMPLETED">
             <intent-filter android:priority="1000">
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
-                <action android:name="android.intent.action.REBOOT" />
             </intent-filter>
         </receiver>
 
