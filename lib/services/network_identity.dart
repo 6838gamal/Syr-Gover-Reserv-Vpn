@@ -23,6 +23,10 @@ class NetworkIdentity {
   /// كاش 5 ثوانٍ — كافٍ لتفادي استدعاءات متكررة في نفس الدورة.
   static const _cacheTtl = Duration(seconds: 5);
 
+  /// ✅ debounce: تجاهل التغييرات المتكررة خلال 3 ثوانٍ.
+  /// هذا يمنع CAPS CHANGED المتكرر من إطلاق أحداث متعددة.
+  static const _debounceWindow = Duration(seconds: 3);
+
   static Future<String?> currentKey() async {
     final now = DateTime.now();
     if (_cached != null &&
@@ -40,8 +44,15 @@ class NetworkIdentity {
       try {
         ssid = await _wifi.getWifiName();
         if (ssid != null) {
-          ssid = ssid.replaceAll('"', '').trim();
-          if (ssid.isEmpty || ssid == '<unknown ssid>') ssid = null;
+          // ✅ تطبيع SSID: إزالة علامات الاقتباس والمسافات
+          ssid = ssid.replaceAll('"', '').replaceAll("'", '').trim();
+          // ✅ توحيد الحالات الفارغة/غير المعروفة
+          if (ssid.isEmpty ||
+              ssid == '<unknown ssid>' ||
+              ssid == 'unknown' ||
+              ssid == '0x') {
+            ssid = null;
+          }
         }
       } catch (_) {
         ssid = null;
@@ -66,11 +77,43 @@ class NetworkIdentity {
     return v;
   }
 
-  /// بث تغيّرات المفتاح — يُطلق فقط عند تغيّر فعلي (distinct).
+  /// بث تغيّرات المفتاح — يُطلق فقط عند تغيّر فعلي (distinct)
+  /// مع debounce زمني لمنع CAPS CHANGED المتكرر.
   static Stream<String?> watch() {
-    return _conn.onConnectivityChanged
-        .asyncMap((results) => _computeKey(results))
-        .distinct();
+    String? lastKey;
+    DateTime? lastEmitAt;
+    Timer? pendingTimer;
+    final controller = StreamController<String?>.broadcast();
+
+    void emit(String? key) {
+      if (key == lastKey) return;
+      lastKey = key;
+      lastEmitAt = DateTime.now();
+      if (!controller.isClosed) controller.add(key);
+    }
+
+    final sub = _conn.onConnectivityChanged.listen((results) async {
+      final key = await _computeKey(results);
+      final now = DateTime.now();
+
+      // ✅ إذا مرّ أقل من 3 ثوانٍ على آخر إرسال، جدولة إرسال مؤجل
+      if (lastEmitAt != null &&
+          now.difference(lastEmitAt!) < _debounceWindow) {
+        pendingTimer?.cancel();
+        pendingTimer = Timer(_debounceWindow, () => emit(key));
+        return;
+      }
+
+      emit(key);
+    });
+
+    controller.onCancel = () {
+      pendingTimer?.cancel();
+      sub.cancel();
+      controller.close();
+    };
+
+    return controller.stream.distinct();
   }
 
   static void invalidate() {
