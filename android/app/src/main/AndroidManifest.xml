@@ -17,7 +17,6 @@
          الخدمة الأمامية (VPN)
          ============================================================ -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <!-- ✅ FIX: أضف صلاحية connectedDevice (بدل specialUse) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
 
     <!-- ============================================================
@@ -28,7 +27,9 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+
+    <!-- ملاحظة: USE_EXACT_ALARM محذوفة — مخصصة لتطبيقات المنبهات فقط.
+         SCHEDULE_EXACT_ALARM كافية، مع التحقق من canScheduleExactAlarms() في الكود. -->
 
     <!-- ============================================================
          queries — للتحقق من الحزم والإعدادات (Android 11+)
@@ -43,12 +44,19 @@
         <intent>
             <action android:name="android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
         </intent>
+
+        <!-- الحزم الصينية/الخاصة لفتح إعدادات autostart -->
         <package android:name="com.miui.securitycenter" />
         <package android:name="com.huawei.systemmanager" />
         <package android:name="com.coloros.safecenter" />
         <package android:name="com.oppo.safe" />
         <package android:name="com.vivo.permissionmanager" />
+        <package android:name="com.iqoo.secure" />
+        <package android:name="com.letv.android.letvsafe" />
+        <package android:name="com.asus.mobilemanager" />
+        <package android:name="com.meizu.safe" />
         <package android:name="com.samsung.android.lool" />
+        <package android:name="com.samsung.android.sm" />
     </queries>
 
     <!-- ============================================================
@@ -66,11 +74,11 @@
 
         <meta-data android:name="flutterEmbedding" android:value="2" />
 
-        <!-- MainActivity -->
+        <!-- MainActivity — singleTask لضمان نسخة واحدة دائماً -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
@@ -87,12 +95,12 @@
         </activity>
 
         <!-- ============================================================
-             ✅ FIX: MyVpnService — connectedDevice بدل specialUse
+             MyVpnService — exported=true مع BIND_VPN_SERVICE (آمن)
              ============================================================ -->
         <service
             android:name=".MyVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"
-            android:exported="false"
+            android:exported="true"
             android:foregroundServiceType="connectedDevice"
             android:stopWithTask="false">
 
@@ -104,18 +112,18 @@
                 android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
                 android:value="true" />
 
-            <!-- ✅ أبقِ هذه الخاصية (لا تؤذي، وقد تفيد على بعض الأجهزة) -->
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="vpn" />
         </service>
 
-        <!-- BootReceiver -->
+        <!-- ============================================================
+             BootReceiver — بدون android:permission (خطأ سابق)
+             ============================================================ -->
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"
-            android:exported="true"
-            android:permission="android.permission.RECEIVE_BOOT_COMPLETED">
+            android:exported="true">
             <intent-filter android:priority="1000">
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
@@ -133,7 +141,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- ServiceRestartReceiver -->
+        <!-- ServiceRestartReceiver — exported=false صحيح (action خاص) -->
         <receiver
             android:name=".ServiceRestartReceiver"
             android:enabled="true"
@@ -143,11 +151,11 @@
             </intent-filter>
         </receiver>
 
-        <!-- ConnectivityReceiver -->
+        <!-- ConnectivityReceiver — exported=false (system broadcasts لا تحتاج exported) -->
         <receiver
             android:name=".ConnectivityReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
                 <action android:name="android.net.wifi.WIFI_STATE_CHANGED" />
@@ -160,10 +168,7 @@
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="true" />
 
-        <!-- ============================================================
-             ✅ NEW: RestartJobService — شبكة أمان عبر JobScheduler
-             يعمل حتى لو مُنع startForegroundService من BroadcastReceiver
-             ============================================================ -->
+        <!-- RestartJobService — شبكة أمان عبر JobScheduler -->
         <service
             android:name=".RestartJobService"
             android:permission="android.permission.BIND_JOB_SERVICE"
