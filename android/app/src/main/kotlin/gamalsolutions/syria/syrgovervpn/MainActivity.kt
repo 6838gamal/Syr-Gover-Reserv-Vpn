@@ -16,6 +16,10 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : FlutterActivity() {
 
@@ -49,14 +53,12 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         Log.d(TAG, "MainActivity.onResume")
 
-        // ✅ تفريغ أي طلب صلاحية VPN معلق (المستخدم عاد دون إجابة)
         if (pendingPermissionResult != null) {
             Log.w(TAG, "onResume: releasing stale VPN permission result")
             try { pendingPermissionResult?.success(false) } catch (_: Throwable) {}
             pendingPermissionResult = null
         }
 
-        // ✅ تفريغ أي طلب صلاحية إشعارات معلق
         if (pendingNotifResult != null) {
             Log.w(TAG, "onResume: releasing stale notification permission result")
             try { pendingNotifResult?.success(false) } catch (_: Throwable) {}
@@ -76,7 +78,6 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        // ✅ لا نوقف الخدمة هنا — الخدمة foreground وتبقى بعد إغلاق التطبيق
         Log.d(TAG, "MainActivity.onDestroy — VPN service kept alive")
         super.onDestroy()
     }
@@ -144,7 +145,6 @@ class MainActivity : FlutterActivity() {
                         "setAutostart" -> {
                             val enabled = call.argument<Boolean>("enabled") ?: false
                             ConfigPersistence.setAutostart(this, enabled)
-                            // ✅ زامن مع MyVpnApp حتى يقرأها BootReceiver/ServiceRestart
                             (application as? MyVpnApp)?.setAutoStart(enabled)
                             result.success(null)
                         }
@@ -163,7 +163,6 @@ class MainActivity : FlutterActivity() {
                         }
                         "openAppSettings" -> handleOpenAppSettings(result)
 
-                        // ✅ Health & Kill switch
                         "probeHealth" -> {
                             val health = MyVpnHealth.probeHealth()
                             Log.d(TAG, "probeHealth → $health")
@@ -181,9 +180,6 @@ class MainActivity : FlutterActivity() {
                             result.success(active)
                         }
 
-                        // ============================================================
-                        // ✅ جديد: Watchdog (JobScheduler)
-                        // ============================================================
                         "scheduleJobWatchdog" -> {
                             Log.d(TAG, "scheduleJobWatchdog")
                             (application as? MyVpnApp)?.ensureWatchdogScheduled()
@@ -195,9 +191,6 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                         }
 
-                        // ============================================================
-                        // ✅ جديد: إعادة تشغيل مجدولة عبر AlarmManager
-                        // ============================================================
                         "scheduleRestart" -> {
                             val minutes = call.argument<Int>("minutes") ?: 15
                             Log.d(TAG, "scheduleRestart minutes=$minutes")
@@ -210,17 +203,11 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                         }
 
-                        // ============================================================
-                        // ✅ جديد: Autostart settings (Xiaomi/Huawei/Oppo/Vivo/...)
-                        // ============================================================
                         "openAutoStartSettings" -> {
                             Log.d(TAG, "openAutoStartSettings")
                             result.success(openAutoStartSettingsInternal())
                         }
 
-                        // ============================================================
-                        // ✅ جديد: استثناء البطارية (حوار مباشر)
-                        // ============================================================
                         "requestIgnoreBatteryOptimization" -> {
                             Log.d(TAG, "requestIgnoreBatteryOptimization")
                             try {
@@ -240,9 +227,6 @@ class MainActivity : FlutterActivity() {
                             }
                         }
 
-                        // ============================================================
-                        // ✅ جديد: auto_start موحّد (مرجع واحد MyVpnApp)
-                        // ============================================================
                         "setAutoStartUnified" -> {
                             val enabled = call.argument<Boolean>("enabled") ?: true
                             (application as? MyVpnApp)?.setAutoStart(enabled)
@@ -252,6 +236,57 @@ class MainActivity : FlutterActivity() {
                             result.success(
                                 (application as? MyVpnApp)?.isAutoStartEnabled() ?: true
                             )
+                        }
+
+                        // ============================================================
+                        // ✅ NEW: قنوات السجلات
+                        // ============================================================
+                        "getLogDirectory" -> {
+                            val path = VpnLogger.getLogDirectoryPath()
+                            Log.d(TAG, "getLogDirectory → $path")
+                            result.success(path)
+                        }
+                        "listLogFiles" -> {
+                            val files = VpnLogger.listLogFiles().map { f ->
+                                mapOf(
+                                    "name" to f.name,
+                                    "size" to f.length(),
+                                    "lastModified" to f.lastModified(),
+                                    "path" to f.absolutePath
+                                )
+                            }
+                            Log.d(TAG, "listLogFiles → ${files.size} files")
+                            result.success(files)
+                        }
+                        "readLogFile" -> {
+                            val name = call.argument<String>("name")
+                            if (name == null) {
+                                result.error("BAD_ARGS", "missing 'name'", null)
+                                return@setMethodCallHandler
+                            }
+                            val content = readLogFileSafe(name)
+                            Log.d(TAG, "readLogFile $name → ${content?.length ?: 0} chars")
+                            result.success(content)
+                        }
+                        "deleteLogFile" -> {
+                            val name = call.argument<String>("name")
+                            if (name == null) {
+                                result.error("BAD_ARGS", "missing 'name'", null)
+                                return@setMethodCallHandler
+                            }
+                            result.success(deleteLogFileSafe(name))
+                        }
+                        "deleteAllLogs" -> {
+                            val count = deleteAllLogsSafe()
+                            Log.d(TAG, "deleteAllLogs → deleted $count")
+                            result.success(count)
+                        }
+                        "shareLogFiles" -> {
+                            val names = call.argument<List<String>>("names") ?: emptyList()
+                            result.success(shareLogFiles(names))
+                        }
+                        "shareLatestSession" -> {
+                            result.success(shareLatestSession())
                         }
 
                         else -> {
@@ -523,52 +558,36 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    // ============================================================
-    // ✅ جديد: فتح شاشة Autostart على الأجهزة الصينية
-    // ============================================================
-    /**
-     * فتح شاشة Autostart على أجهزة Xiaomi/Huawei/Oppo/Vivo/Meizu/Samsung/Asus.
-     * لا يوجد API موحد — نحاول كل أسماء المكونات المعروفة.
-     * @return true إذا نجح فتح أي شاشة، false إذا فشل الكل (يُفتح بدلاً منها صفحة تفاصيل التطبيق).
-     */
     private fun openAutoStartSettingsInternal(): Boolean {
         val componentNames = listOf(
-            // Xiaomi / MIUI
             "com.miui.securitycenter" to
                 "com.miui.permcenter.autostart.AutoStartManagementActivity",
             "com.miui.securitycenter" to
                 "com.miui.powercenter.PowerSettings",
-            // Huawei / EMUI / HarmonyOS
             "com.huawei.systemmanager" to
                 "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
             "com.huawei.systemmanager" to
                 "com.huawei.systemmanager.optimize.process.ProtectActivity",
             "com.huawei.systemmanager" to
                 "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity",
-            // Oppo / ColorOS
             "com.coloros.safecenter" to
                 "com.coloros.safecenter.permission.startup.StartupAppListActivity",
             "com.coloros.safecenter" to
                 "com.coloros.safecenter.startupapp.StartupAppListActivity",
             "com.oppo.safe" to
                 "com.oppo.safe.permission.startup.StartupAppListActivity",
-            // Vivo / Funtouch / OriginOS
             "com.vivo.permissionmanager" to
                 "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
             "com.iqoo.secure" to
                 "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity",
             "com.iqoo.secure" to
                 "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager",
-            // Letv
             "com.letv.android.letvsafe" to
                 "com.letv.android.letvsafe.AutobootManageActivity",
-            // Asus
             "com.asus.mobilemanager" to
                 "com.asus.mobilemanager.entry.FunctionActivity",
-            // Meizu
             "com.meizu.safe" to
                 "com.meizu.safe.permission.SmartBGActivity",
-            // Samsung
             "com.samsung.android.lool" to
                 "com.samsung.android.sm.ui.battery.BatteryActivity",
             "com.samsung.android.sm" to
@@ -587,11 +606,9 @@ class MainActivity : FlutterActivity() {
                     return true
                 }
             } catch (_: Exception) {
-                // جرّب المكوّن التالي
             }
         }
 
-        // Fallback: صفحة تفاصيل التطبيق
         return try {
             startActivity(
                 Intent(
@@ -604,6 +621,161 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             Log.e(TAG, "openAutoStartSettingsInternal failed", e)
             NotificationErrorLogger.log(this, "openAutoStartSettingsInternal", e)
+            false
+        }
+    }
+
+    // ============================================================
+    // ✅ NEW: دوال السجلات
+    // ============================================================
+
+    /**
+     * قراءة ملف سجل بأمان — يمنع path traversal
+     */
+    private fun readLogFileSafe(name: String): String? {
+        return try {
+            val dir = VpnLogger.getLogDirectory()
+            val file = File(dir, name)
+            // حماية من path traversal
+            if (!file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) {
+                Log.w(TAG, "readLogFileSafe: path traversal attempt blocked: $name")
+                return null
+            }
+            if (!file.exists() || !file.isFile) {
+                Log.w(TAG, "readLogFileSafe: file not found: $name")
+                return null
+            }
+            file.readText()
+        } catch (e: Throwable) {
+            Log.e(TAG, "readLogFileSafe failed: $name", e)
+            VpnLogger.error(TAG, "readLogFileSafe failed: $name", e)
+            null
+        }
+    }
+
+    /**
+     * حذف ملف سجل واحد
+     */
+    private fun deleteLogFileSafe(name: String): Boolean {
+        return try {
+            val dir = VpnLogger.getLogDirectory()
+            val file = File(dir, name)
+            if (!file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) {
+                Log.w(TAG, "deleteLogFileSafe: path traversal blocked: $name")
+                return false
+            }
+            if (file.exists() && file.delete()) {
+                Log.d(TAG, "deleteLogFileSafe: deleted $name")
+                VpnLogger.log(TAG, "Deleted log file: $name")
+                true
+            } else {
+                Log.w(TAG, "deleteLogFileSafe: failed to delete $name")
+                false
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "deleteLogFileSafe failed: $name", e)
+            VpnLogger.error(TAG, "deleteLogFileSafe failed: $name", e)
+            false
+        }
+    }
+
+    /**
+     * حذف كل ملفات السجلات (ما عدا ملف الجلسة الحالية)
+     */
+    private fun deleteAllLogsSafe(): Int {
+        return try {
+            val dir = VpnLogger.getLogDirectory()
+            val files = dir.listFiles() ?: return 0
+            var count = 0
+            for (f in files) {
+                if (f.isFile && f.delete()) count++
+            }
+            VpnLogger.log(TAG, "Deleted $count log files")
+            count
+        } catch (e: Throwable) {
+            Log.e(TAG, "deleteAllLogsSafe failed", e)
+            VpnLogger.error(TAG, "deleteAllLogsSafe failed", e)
+            0
+        }
+    }
+
+    /**
+     * مشاركة ملفات السجلات عبر Share Intent
+     * @param names أسماء الملفات المطلوب مشاركتها (فارغة = الكل)
+     */
+    private fun shareLogFiles(names: List<String>): Boolean {
+        return try {
+            val dir = VpnLogger.getLogDirectory()
+            val files: List<File> = if (names.isEmpty()) {
+                dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }
+                    ?: emptyList()
+            } else {
+                names.mapNotNull { n ->
+                    val f = File(dir, n)
+                    if (f.exists() && f.isFile &&
+                        f.canonicalPath.startsWith(dir.canonicalPath + File.separator)) f else null
+                }
+            }
+            if (files.isEmpty()) {
+                Log.w(TAG, "shareLogFiles: no files to share")
+                return false
+            }
+
+            // نأخذ أول 20 ملفاً فقط (لتجنب حدود الـ Intent)
+            val toShare = files.take(20)
+
+            val uris = ArrayList<Uri>()
+            for (f in toShare) {
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    this,
+                    "$packageName.fileprovider",
+                    f
+                )
+                uris.add(uri)
+            }
+
+            val shareIntent = if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uris[0])
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "text/plain"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+
+            val chooser = Intent.createChooser(shareIntent, "مشاركة سجلات VPN")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(chooser)
+            Log.d(TAG, "shareLogFiles: shared ${uris.size} files")
+            true
+        } catch (e: Throwable) {
+            Log.e(TAG, "shareLogFiles failed", e)
+            VpnLogger.error(TAG, "shareLogFiles failed", e)
+            false
+        }
+    }
+
+    /**
+     * مشاركة أحدث ملف session فقط (الأكثر استخداماً)
+     */
+    private fun shareLatestSession(): Boolean {
+        return try {
+            val dir = VpnLogger.getLogDirectory()
+            val latest = dir.listFiles()
+                ?.filter { it.isFile && it.name.startsWith("session_") }
+                ?.maxByOrNull { it.lastModified() }
+            if (latest == null) {
+                Log.w(TAG, "shareLatestSession: no session file found")
+                return false
+            }
+            shareLogFiles(listOf(latest.name))
+        } catch (e: Throwable) {
+            Log.e(TAG, "shareLatestSession failed", e)
             false
         }
     }
