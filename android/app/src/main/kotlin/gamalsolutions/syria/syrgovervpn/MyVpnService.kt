@@ -105,6 +105,9 @@ class MyVpnService : VpnService() {
         @Volatile private var lastKickCaller: String = "(none)"
         @Volatile private var lastKickAtMs: Long = 0L
 
+        // ✅ قفل لضمان ذرية فحص/تحديث lastKickAtMs
+        private val kickLock = Any()
+
         fun getKickStats(): Map<String, Any?> = mapOf(
             "kickCount" to kickCounter.get(),
             "lastKickCaller" to lastKickCaller,
@@ -116,6 +119,8 @@ class MyVpnService : VpnService() {
             currentTunnelState = state
             if (state == Tunnel.State.UP) {
                 tunnelUpTimeMs = SystemClock.elapsedRealtime()
+            } else if (state == Tunnel.State.DOWN) {
+                tunnelUpTimeMs = 0L
             }
         }
 
@@ -181,29 +186,48 @@ class MyVpnService : VpnService() {
         }
 
         /**
-         * ✅ kick مع stack trace وحماية من التكرار.
+         * ✅ kick مع حماية حقيقية من التكرار.
+         *
+         * الإصلاح الحرج: الفحص يحدث BEFORE تحديث lastKickAtMs.
+         * في النسخة القديمة، كان `lastKickAtMs = now` قبل الفحص،
+         * مما جعل `now - lastKickAtMs` دائماً = 0 → الحماية لا تعمل أبداً.
+         *
+         * الآن: أي kick خلال 2 ثانية من kick سابق يُتجاهل.
          */
         fun kick(): Boolean {
             val now = SystemClock.elapsedRealtime()
-            val stack = Log.getStackTraceString(Throwable())
-            lastKickCaller = stack
-            lastKickAtMs = now
 
-            Log.d(TAG, "MyVpnService.kick — caller stack:\n$stack")
-            try { VpnLogger.log(TAG, "MyVpnService.kick — caller:\n$stack") } catch (_: Throwable) {}
-
-            // ✅ حماية من kick المتكرر
-            if (now - lastKickAtMs in 1 until KICK_MIN_INTERVAL_MS) {
-                Log.w(TAG, "kick too soon (${now - lastKickAtMs}ms) — ignored")
-                return false
+            // ✅ الفحص أولاً — قبل تحديث lastKickAtMs
+            synchronized(kickLock) {
+                if (lastKickAtMs != 0L) {
+                    val sinceLast = now - lastKickAtMs
+                    if (sinceLast in 1 until KICK_MIN_INTERVAL_MS) {
+                        Log.w(TAG, "kick too soon (${sinceLast}ms < ${KICK_MIN_INTERVAL_MS}ms) — ignored")
+                        try {
+                            VpnLogger.log(
+                                TAG,
+                                "kick ignored (too soon: ${sinceLast}ms < ${KICK_MIN_INTERVAL_MS}ms)"
+                            )
+                        } catch (_: Throwable) {}
+                        return false
+                    }
+                }
+                lastKickAtMs = now
+                lastKickCaller = Log.getStackTraceString(Throwable())
             }
+
+            Log.d(TAG, "MyVpnService.kick — caller stack:\n$lastKickCaller")
+            try {
+                VpnLogger.log(TAG, "MyVpnService.kick — caller:\n$lastKickCaller")
+            } catch (_: Throwable) {}
 
             val svc = instance
             if (svc != null) {
                 kickCounter.incrementAndGet()
                 svc.scope.launch {
-                    try { svc.reconnect() }
-                    catch (e: Throwable) {
+                    try {
+                        svc.reconnect()
+                    } catch (e: Throwable) {
                         Log.e(TAG, "kick reconnect failed", e)
                         VpnLogger.error(TAG, "kick reconnect failed", e)
                         NotificationErrorLogger.log(svc, "kick/reconnect", e)
@@ -315,7 +339,11 @@ class MyVpnService : VpnService() {
         return when (intent.action) {
             ACTION_CONNECT -> { handleConnectIntent(intent); START_STICKY }
             ACTION_DISCONNECT -> { handleDisconnectIntent(); START_NOT_STICKY }
-            ACTION_KICK -> { kick(); START_STICKY }
+            ACTION_KICK -> {
+                // ✅ kick غير متزامن — لا يُحظر main thread
+                scope.launch { kick() }
+                START_STICKY
+            }
             else -> {
                 Log.w(TAG, "unknown action: ${intent.action}")
                 VpnLogger.log(TAG, "unknown action: ${intent.action}")
@@ -370,6 +398,9 @@ class MyVpnService : VpnService() {
         tunnel = null
         lastArgs = null
         currentConfigName = null
+        // ✅ تحديث الحالة فوراً
+        currentTunnelState = Tunnel.State.DOWN
+        tunnelUpTimeMs = 0L
         stopForegroundCompat(removeNotification = true)
 
         try {
@@ -541,6 +572,9 @@ class MyVpnService : VpnService() {
                 tunnel = null
                 lastArgs = null
                 currentConfigName = null
+                // ✅ تحديث الحالة فوراً — مهم لـ VpnHealthMonitor
+                currentTunnelState = Tunnel.State.DOWN
+                tunnelUpTimeMs = 0L
                 try { VpnStateBus.emit("disconnected", null) } catch (_: Throwable) {}
                 try { ConfigPersistence.clearLastConfig(this@MyVpnService) } catch (_: Throwable) {}
                 stopForegroundCompat(removeNotification = true)
@@ -562,8 +596,25 @@ class MyVpnService : VpnService() {
         }
         isConnecting = true
 
+        // ✅ إغلاق النفق القديم مع محاولة ثانية عند الفشل
         try {
-            tunnel?.let { old -> backend?.setState(old, Tunnel.State.DOWN, null) }
+            tunnel?.let { old ->
+                try {
+                    backend?.setState(old, Tunnel.State.DOWN, null)
+                    Log.d(TAG, "connect: old tunnel DOWN successfully")
+                } catch (e: Throwable) {
+                    Log.w(TAG, "connect: old tunnel DOWN failed — retrying after 100ms", e)
+                    VpnLogger.error(TAG, "connect: old tunnel DOWN failed", e)
+                    try {
+                        Thread.sleep(100)
+                        backend?.setState(old, Tunnel.State.DOWN, null)
+                        Log.d(TAG, "connect: old tunnel DOWN succeeded on retry")
+                    } catch (e2: Throwable) {
+                        Log.e(TAG, "connect: old tunnel DOWN failed twice — continuing anyway", e2)
+                        VpnLogger.error(TAG, "connect: old tunnel DOWN failed twice", e2)
+                    }
+                }
+            }
         } catch (_: Throwable) {}
         tunnel = null
 
@@ -669,6 +720,13 @@ class MyVpnService : VpnService() {
         val stack = Log.getStackTraceString(Throwable())
         Log.d(TAG, "reconnect() — caller stack:\n$stack")
         try { VpnLogger.log(TAG, "reconnect() — caller:\n$stack") } catch (_: Throwable) {}
+
+        // ✅ حماية إضافية: إذا كان connect قيد التنفيذ، تجاهل
+        if (isConnecting) {
+            Log.w(TAG, "reconnect: connect already in progress — ignored")
+            VpnLogger.log(TAG, "reconnect: connect already in progress — ignored")
+            return
+        }
 
         val args = lastArgs ?: run {
             Log.w(TAG, "reconnect: no lastArgs — trying saved config")
