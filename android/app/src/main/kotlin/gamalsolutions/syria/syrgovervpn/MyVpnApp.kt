@@ -30,12 +30,32 @@ class MyVpnApp : Application() {
         @Volatile
         var instance: MyVpnApp? = null
             private set
+
+        // ✅ NEW: مراقبو الشبكة والصحة — متاحان عالمياً
+        @Volatile
+        var networkMonitor: NetworkMonitor? = null
+            private set
+
+        @Volatile
+        var healthMonitor: VpnHealthMonitor? = null
+            private set
     }
 
     override fun onCreate() {
         super.onCreate()
         instance = this
+
+        // ✅ NEW: تهيئة المسجل أولاً — قبل أي شيء آخر
+        //    (حتى لو فشل شيء بعده، نريد تسجيله)
+        safeInit("VpnLogger") {
+            VpnLogger.init(this)
+            VpnLogger.log(TAG, "MyVpnApp.onCreate (pkg=$packageName, sdk=${Build.VERSION.SDK_INT})")
+        }
+
         Log.d(TAG, "MyVpnApp.onCreate (pkg=$packageName, sdk=${Build.VERSION.SDK_INT})")
+
+        // ✅ NEW: التقاط أي انهيار غير معالج — أهم شيء للتشخيص
+        safeInit("GlobalExceptionHandler") { setupGlobalExceptionHandler() }
 
         // 1. قنوات الإشعارات أولاً (قبل أي شيء قد يظهر إشعاراً)
         safeInit("NotificationChannels") { createNotificationChannels() }
@@ -45,17 +65,36 @@ class MyVpnApp : Application() {
             VpnStateBus.init(this)
         }
 
+        // ✅ NEW: مراقب الشبكة (Wi-Fi / Cellular / القطع)
+        safeInit("NetworkMonitor") {
+            val nm = NetworkMonitor(this)
+            nm.start()
+            networkMonitor = nm
+            VpnLogger.log(TAG, "NetworkMonitor started")
+        }
+
+        // ✅ NEW: مراقب صحة VPN (كل 30 ثانية)
+        safeInit("VpnHealthMonitor") {
+            val nm = networkMonitor ?: NetworkMonitor(this).also { it.start(); networkMonitor = it }
+            val hm = VpnHealthMonitor(this, nm)
+            hm.start(30_000L)
+            healthMonitor = hm
+            VpnLogger.log(TAG, "VpnHealthMonitor started")
+        }
+
         // 3. متتبع دورة حياة التطبيق
         safeInit("ProcessLifecycle") {
             ProcessLifecycleOwner.get().lifecycle.addObserver(
                 object : DefaultLifecycleObserver {
                     override fun onStart(owner: LifecycleOwner) {
                         Log.d(TAG, "AppLifecycle → foreground")
+                        VpnLogger.log(TAG, "AppLifecycle → foreground")
                         AppLifecycle.onForeground()
                     }
 
                     override fun onStop(owner: LifecycleOwner) {
                         Log.d(TAG, "AppLifecycle → background")
+                        VpnLogger.log(TAG, "AppLifecycle → background")
                         AppLifecycle.onBackground()
                         // عند الانتقال للخلفية: تأكد من أن المراقب مجدول
                         ensureWatchdogScheduled()
@@ -72,9 +111,34 @@ class MyVpnApp : Application() {
         safeInit("AutoStartOnAppCreate") {
             if (isAutoStartEnabled()) {
                 Log.d(TAG, "auto_start enabled — scheduling immediate restart check")
+                VpnLogger.log(TAG, "auto_start enabled — scheduling restart check")
                 ServiceRestartReceiver.scheduleAlarm(this, 1)
             }
         }
+
+        VpnLogger.log(TAG, "MyVpnApp.onCreate completed")
+    }
+
+    // ============================================================
+    // ✅ NEW: التقاط الاستثناءات غير المعالجة
+    // ============================================================
+    private fun setupGlobalExceptionHandler() {
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                VpnLogger.error(
+                    "UNCAUGHT",
+                    "Thread=${thread.name} | ${throwable.javaClass.simpleName}: ${throwable.message}",
+                    throwable
+                )
+                VpnLogger.log("UNCAUGHT", "App will crash — see errors log")
+                // نسجل أيضاً في logcat لسهولة adb logcat
+                Log.e(TAG, "UNCAUGHT EXCEPTION in thread ${thread.name}", throwable)
+            } catch (_: Throwable) {}
+            // استدعِ المعالج الافتراضي (ليُغلق التطبيق بشكل طبيعي)
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
+        Log.d(TAG, "Global exception handler installed")
     }
 
     // ============================================================
@@ -84,7 +148,6 @@ class MyVpnApp : Application() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = getSystemService(NotificationManager::class.java) ?: return
 
-        // قناة VPN الدائمة
         val vpnChannel = NotificationChannel(
             VpnNotificationHelper.CHANNEL_ID,
             "VPN Connection",
@@ -99,7 +162,6 @@ class MyVpnApp : Application() {
         }
         nm.createNotificationChannel(vpnChannel)
 
-        // قناة الصيانة (MIN: لا صوت ولا ظهور)
         val maintChannel = NotificationChannel(
             VpnNotificationHelper.MAINT_CHANNEL_ID,
             "Service Maintenance",
@@ -114,6 +176,7 @@ class MyVpnApp : Application() {
         nm.createNotificationChannel(maintChannel)
 
         Log.d(TAG, "Notification channels created")
+        VpnLogger.log(TAG, "Notification channels created")
     }
 
     // ============================================================
@@ -124,7 +187,6 @@ class MyVpnApp : Application() {
         try {
             val js = getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
 
-            // إن كان مجدولاً بالفعل، لا نعيد الجدولة
             val pending = js.allPendingJobs?.any { it.id == JOB_ID_WATCHDOG } == true
             if (pending) {
                 Log.d(TAG, "Watchdog already scheduled")
@@ -134,15 +196,17 @@ class MyVpnApp : Application() {
             val component = ComponentName(this, BootJobService::class.java)
             val info = JobInfo.Builder(JOB_ID_WATCHDOG, component)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPersisted(true)                       // يبقى بعد الإقلاع
-                .setPeriodic(15 * 60 * 1000L)             // الحد الأدنى المسموح
+                .setPersisted(true)
+                .setPeriodic(15 * 60 * 1000L)
                 .setOverrideDeadline(20 * 60 * 1000L)
                 .build()
 
             val result = js.schedule(info)
             Log.d(TAG, "Watchdog scheduled result=$result")
+            VpnLogger.log(TAG, "Watchdog scheduled result=$result")
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to schedule watchdog", e)
+            VpnLogger.error(TAG, "Failed to schedule watchdog", e)
         }
     }
 
@@ -151,8 +215,10 @@ class MyVpnApp : Application() {
             val js = getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
             js.cancel(JOB_ID_WATCHDOG)
             Log.d(TAG, "Watchdog cancelled")
+            VpnLogger.log(TAG, "Watchdog cancelled")
         } catch (e: Throwable) {
             Log.w(TAG, "cancelWatchdog failed", e)
+            VpnLogger.error(TAG, "cancelWatchdog failed", e)
         }
     }
 
@@ -165,6 +231,7 @@ class MyVpnApp : Application() {
                 .getBoolean(KEY_AUTO_START, true)
         } catch (e: Throwable) {
             Log.w(TAG, "isAutoStartEnabled failed", e)
+            VpnLogger.error(TAG, "isAutoStartEnabled failed", e)
             true
         }
     }
@@ -174,8 +241,10 @@ class MyVpnApp : Application() {
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .edit().putBoolean(KEY_AUTO_START, enabled).apply()
             Log.d(TAG, "auto_start=$enabled")
+            VpnLogger.log(TAG, "auto_start=$enabled")
         } catch (e: Throwable) {
             Log.w(TAG, "setAutoStart failed", e)
+            VpnLogger.error(TAG, "setAutoStart failed", e)
         }
     }
 
@@ -185,6 +254,7 @@ class MyVpnApp : Application() {
                 .edit()
                 .putLong(KEY_LAST_START_ATTEMPT, System.currentTimeMillis())
                 .apply()
+            VpnLogger.log(TAG, "recordStartAttempt")
         } catch (_: Throwable) {}
     }
 
@@ -194,6 +264,7 @@ class MyVpnApp : Application() {
                 .edit()
                 .putString(KEY_LAST_STOP_REASON, reason)
                 .apply()
+            VpnLogger.log(TAG, "recordStopReason=$reason")
         } catch (_: Throwable) {}
     }
 
@@ -205,6 +276,12 @@ class MyVpnApp : Application() {
             block()
         } catch (e: Throwable) {
             Log.e(TAG, "$name failed: ${e.javaClass.simpleName}: ${e.message}", e)
+            // ✅ NEW: سجل في الملف أيضاً
+            try {
+                VpnLogger.error("MyVpnApp.safeInit", "$name failed", e)
+            } catch (_: Throwable) {
+                // VpnLogger قد لا يكون مهيأً بعد — تجاهل
+            }
         }
     }
 }
