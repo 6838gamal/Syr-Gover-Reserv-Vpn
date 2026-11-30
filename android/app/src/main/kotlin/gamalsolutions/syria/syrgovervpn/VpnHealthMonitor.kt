@@ -1,7 +1,6 @@
 package gamalsolutions.syria.syrgovervpn
 
 import android.content.Context
-import android.net.VpnService
 import android.os.SystemClock
 import kotlinx.coroutines.*
 import java.net.InetSocketAddress
@@ -14,12 +13,14 @@ import java.net.Socket
  * - هل هناك اتصال إنترنت؟ (عبر الشبكة الحقيقية، ليس عبر النفق)
  * - مدة التشغيل (uptime)
  *
- * يسجل كل شيء في VpnLogger.state() و VpnLogger.network()
+ * ✅ إصلاح حرج: لا نحتفظ بـ vpnService كـ val — نستخدم getInstance()
+ *    في كل استدعاء testConnectivity()، لأن VpnHealthMonitor يُنشأ
+ *    في MyVpnApp.onCreate() قبل MyVpnService، لذلك getInstance() يُرجع
+ *    null في ذلك الوقت. لو خزّناه كـ val، يبقى null نهائياً.
  */
 class VpnHealthMonitor(
     private val context: Context,
-    private val networkMonitor: NetworkMonitor,
-    private val vpnService: VpnService? = MyVpnService.getInstance()
+    private val networkMonitor: NetworkMonitor
 ) {
 
     private val TAG = "VpnHealth"
@@ -104,13 +105,14 @@ class VpnHealthMonitor(
      * هذا يضمن أن الاختبار يمر عبر الشبكة الحقيقية (Wi-Fi/Mobile)
      * وليس عبر النفق، مما يعطي نتيجة دقيقة.
      *
-     * ✅ إصلاح المشكلة: بدون protect()، يمر الاختبار عبر النفق
-     *    وإذا كان النفق لا يوجّه DNS، يفشل الاختبار كاذباً.
+     * ✅ الحصول على vpnService في كل استدعاء (وليس كـ val).
+     *    هذا يحل مشكلة "CONNECTIVITY SKIP: vpnService is null"
+     *    لأن VpnHealthMonitor يُنشأ قبل MyVpnService.
      */
     private fun testConnectivity() {
-        val vpn = vpnService
+        val vpn = MyVpnService.getInstance()
         if (vpn == null) {
-            VpnLogger.network(TAG, "CONNECTIVITY SKIP: vpnService is null")
+            VpnLogger.network(TAG, "CONNECTIVITY SKIP: vpnService is null (service not running?)")
             return
         }
 
