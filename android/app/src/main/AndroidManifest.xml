@@ -9,7 +9,6 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
 
-    <!-- قراءة SSID -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.NEAREST_WIFI_DEVICES" />
@@ -43,7 +42,6 @@
         <intent>
             <action android:name="android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
         </intent>
-        <!-- للتحقق من Autostart على Xiaomi/Huawei -->
         <package android:name="com.miui.securitycenter" />
         <package android:name="com.huawei.systemmanager" />
         <package android:name="com.coloros.safecenter" />
@@ -67,9 +65,7 @@
 
         <meta-data android:name="flutterEmbedding" android:value="2" />
 
-        <!-- ========================================================
-             MainActivity
-             ======================================================== -->
+        <!-- MainActivity -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -89,16 +85,13 @@
             </intent-filter>
         </activity>
 
-        <!-- ========================================================
-             MyVpnService
-             ======================================================== -->
+        <!-- MyVpnService -->
         <service
             android:name=".MyVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:exported="false"
             android:foregroundServiceType="specialUse"
-            android:stopWithTask="false"
-            android:directBootAware="true">
+            android:stopWithTask="false">
 
             <intent-filter>
                 <action android:name="android.net.VpnService" />
@@ -113,14 +106,11 @@
                 android:value="vpn" />
         </service>
 
-        <!-- ========================================================
-             BootReceiver — إعادة التشغيل بعد الإقلاع
-             ======================================================== -->
+        <!-- BootReceiver -->
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"
             android:exported="true"
-            android:directBootAware="true"
             android:permission="android.permission.RECEIVE_BOOT_COMPLETED">
             <intent-filter android:priority="1000">
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -129,9 +119,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- ========================================================
-             PackageReplacedReceiver — بعد تحديث التطبيق
-             ======================================================== -->
+        <!-- PackageReplacedReceiver -->
         <receiver
             android:name=".PackageReplacedReceiver"
             android:enabled="true"
@@ -141,9 +129,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- ========================================================
-             ServiceRestartReceiver — إعادة تشغيل ذاتية عبر Alarm
-             ======================================================== -->
+        <!-- ServiceRestartReceiver -->
         <receiver
             android:name=".ServiceRestartReceiver"
             android:enabled="true"
@@ -153,9 +139,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- ========================================================
-             ConnectivityReceiver — مراقبة تغيّر الشبكة
-             ======================================================== -->
+        <!-- ConnectivityReceiver -->
         <receiver
             android:name=".ConnectivityReceiver"
             android:enabled="true"
@@ -166,9 +150,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- ========================================================
-             BootJobService — مراقبة دورية عبر JobScheduler
-             ======================================================== -->
+        <!-- BootJobService -->
         <service
             android:name=".BootJobService"
             android:permission="android.permission.BIND_JOB_SERVICE"
