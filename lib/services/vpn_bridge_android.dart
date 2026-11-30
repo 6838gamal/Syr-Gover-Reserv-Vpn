@@ -204,6 +204,37 @@ class VpnBridgeAndroid implements VpnBridge {
     }
   }
 
+  // ✅ إعادة تشغيل النفق (public kick).
+  //
+  // يستدعي `_invokeKick()` الداخلية لكن:
+  // - يُلغي أي debounce معلق أولاً (لتفادي kick مزدوج).
+  // - يتحقق من أن الحالة connected (وإلا لا معنى).
+  // - يرمي VpnException عند الفشل (لتصل للواجهة).
+  @override
+  Future<void> kick() async {
+    // ألغِ أي debounce معلق — نحن نريد kick فوري
+    _kickDebounce?.cancel();
+    _kickDebounce = null;
+
+    if (_state.status != VpnStatus.connected) {
+      // لا معنى لإعادة الاتصال إن لم نكن متصلين
+      throw VpnException(
+        'VPN غير متصل — لا يمكن إعادة التشغيل',
+        code: 'NOT_CONNECTED',
+      );
+    }
+
+    try {
+      await _channel.invokeMethod('kick');
+    } on PlatformException catch (e) {
+      _emitError('kick failed: ${e.code} ${e.message}');
+      throw VpnException(
+        'فشل إعادة تشغيل النفق: ${e.message ?? e.code}',
+        code: e.code,
+      );
+    }
+  }
+
   // ✅ تنفيذ صريح — يضمن عدم الاعتماد على التنفيذ الافتراضي في الواجهة
   @override
   Future<void> connectLastConfig() async {
