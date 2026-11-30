@@ -28,10 +28,17 @@ final _desktop = DesktopManager();
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // ✅ جديد: تهيئة العمل في الخلفية على Android
+  // ✅ تهيئة العمل في الخلفية على Android
   //    (صلاحيات + JobScheduler + auto_start + إلغاء إعادة تشغيل معلقة)
   //    لا تفعل شيئاً على Windows/Linux/macOS/Web.
-  await BackgroundBootstrap.initialize();
+  //    محمية بـ try/catch حتى لا تُسقط التطبيق إن فشلت.
+  try {
+    await BackgroundBootstrap.initialize();
+    debugPrint('[main] BackgroundBootstrap initialized');
+  } catch (e, st) {
+    debugPrint('[main] BackgroundBootstrap.initialize failed: $e\n$st');
+    // لا نُسقط التطبيق — نكمل بدونه
+  }
 
   final isDesktop = !kIsWeb &&
       (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
