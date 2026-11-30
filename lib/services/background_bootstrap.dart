@@ -1,11 +1,11 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb, debugPrint;
-import 'package:flutter/services.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:permission_handler/permission_handler.dart';
 
 /// يغلّف كل منطق العمل في الخلفية الخاص بـ Android.
-/// لا يفعل شيئاً على المنصات الأخرى.
+/// لا يفعل شيئاً على المنصات الأخرى (Windows/Linux/macOS/Web).
 class BackgroundBootstrap {
   static const _channel = MethodChannel('com.example.myvpn/vpn');
 
@@ -86,7 +86,11 @@ class BackgroundBootstrap {
     }
   }
 
-  /// واجهات للاستخدام من الواجهة (Settings screen).
+  // ============================================================
+  // واجهات للاستخدام من الواجهة (Settings screen)
+  // ============================================================
+
+  /// فتح شاشة Autostart على Xiaomi/Huawei/Oppo/...
   static Future<bool> openAutoStartSettings() async {
     if (kIsWeb || !Platform.isAndroid) return false;
     try {
@@ -97,6 +101,7 @@ class BackgroundBootstrap {
     }
   }
 
+  /// فتح حوار استثناء البطارية المباشر.
   static Future<void> requestIgnoreBatteryOptimization() async {
     if (kIsWeb || !Platform.isAndroid) return;
     try {
@@ -106,32 +111,65 @@ class BackgroundBootstrap {
     }
   }
 
+  /// هل استثناء البطارية ممنوح؟
   static Future<bool> isBatteryOptimizationIgnored() async {
     if (kIsWeb || !Platform.isAndroid) return true;
     try {
-      return await _channel.invokeMethod<bool>('isIgnoringBatteryOptimizations')
-          ?? false;
+      return await _channel.invokeMethod<bool>(
+              'isIgnoringBatteryOptimizations') ??
+          false;
     } catch (_) {
       return false;
     }
   }
 
-  static Future<bool> isIgnoringBatteryOptimizations() async {
-    if (kIsWeb || !Platform.isAndroid) return true;
-    try {
-      return await _channel.invokeMethod<bool>('isIgnoringBatteryOptimizations')
-          ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
-
+  /// جدولة إعادة تشغيل عبر AlarmManager.
   static Future<void> scheduleRestart({int minutes = 15}) async {
     if (kIsWeb || !Platform.isAndroid) return;
     try {
       await _channel.invokeMethod('scheduleRestart', {'minutes': minutes});
     } catch (e) {
       debugPrint('[bg] scheduleRestart failed: $e');
+    }
+  }
+
+  /// إلغاء إعادة تشغيل مجدولة.
+  static Future<void> cancelRestart() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('cancelRestart');
+    } catch (e) {
+      debugPrint('[bg] cancelRestart failed: $e');
+    }
+  }
+
+  /// إلغاء JobScheduler watchdog.
+  static Future<void> cancelJobWatchdog() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('cancelJobWatchdog');
+    } catch (e) {
+      debugPrint('[bg] cancelJobWatchdog failed: $e');
+    }
+  }
+
+  /// فتح إعدادات التطبيق العامة.
+  static Future<void> openAppSettings() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('openAppSettings');
+    } catch (e) {
+      debugPrint('[bg] openAppSettings failed: $e');
+    }
+  }
+
+  /// فتح إعدادات Always-On VPN.
+  static Future<void> openAlwaysOnSettings() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('openAlwaysOnSettings');
+    } catch (e) {
+      debugPrint('[bg] openAlwaysOnSettings failed: $e');
     }
   }
 }
