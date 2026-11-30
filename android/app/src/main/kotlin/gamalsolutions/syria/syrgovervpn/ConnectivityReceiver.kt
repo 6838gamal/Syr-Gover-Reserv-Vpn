@@ -30,7 +30,8 @@ class ConnectivityReceiver : BroadcastReceiver() {
         val app = appContext as? MyVpnApp
 
         // ✅ فحص auto_start
-        if (app?.isAutoStartEnabled() != true) {
+        val autoStartEnabled = app?.isAutoStartEnabled() == true
+        if (!autoStartEnabled) {
             Log.d(TAG, "ConnectivityReceiver: auto_start disabled — skip")
             return
         }
@@ -56,39 +57,45 @@ class ConnectivityReceiver : BroadcastReceiver() {
             }
         } else {
             // الخدمة متوقفة → أعد تشغيلها إذا كان هناك config محفوظ
-            val hasConfig = try {
-                ConfigPersistence.loadLastConfig(appContext) != null
-            } catch (_: Throwable) { false }
+            restartVpnIfPossible(appContext, app)
+        }
+    }
 
-            if (!hasConfig) {
-                Log.d(TAG, "ConnectivityReceiver: no saved config — skip restart")
-                return
+    private fun restartVpnIfPossible(appContext: Context, app: MyVpnApp?) {
+        val hasConfig = try {
+            ConfigPersistence.loadLastConfig(appContext) != null
+        } catch (_: Throwable) {
+            false
+        }
+
+        if (!hasConfig) {
+            Log.d(TAG, "ConnectivityReceiver: no saved config — skip restart")
+            return
+        }
+
+        if (android.net.VpnService.prepare(appContext) != null) {
+            Log.w(TAG, "ConnectivityReceiver: VPN permission missing — skip")
+            return
+        }
+
+        try {
+            Log.d(TAG, "ConnectivityReceiver: restarting VPN service")
+            val svc = Intent(appContext, MyVpnService::class.java).apply {
+                action = MyVpnService.ACTION_START
             }
-
-            if (android.net.VpnService.prepare(appContext) != null) {
-                Log.w(TAG, "ConnectivityReceiver: VPN permission missing — skip")
-                return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                appContext.startForegroundService(svc)
+            } else {
+                appContext.startService(svc)
             }
-
+            app?.recordStartAttempt()
+        } catch (e: Throwable) {
+            Log.w(TAG, "ConnectivityReceiver: restart failed", e)
+            NotificationErrorLogger.log(appContext, "ConnectivityReceiver/restart", e)
+            // شبكة أمان
             try {
-                Log.d(TAG, "ConnectivityReceiver: restarting VPN service")
-                val svc = Intent(appContext, MyVpnService::class.java).apply {
-                    action = MyVpnService.ACTION_START
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    appContext.startForegroundService(svc)
-                } else {
-                    appContext.startService(svc)
-                }
-                app?.recordStartAttempt()
-            } catch (e: Throwable) {
-                Log.w(TAG, "ConnectivityReceiver: restart failed", e)
-                NotificationErrorLogger.log(appContext, "ConnectivityReceiver/restart", e)
-                // شبكة أمان
-                try {
-                    ServiceRestartReceiver.scheduleAlarm(appContext, 2)
-                } catch (_: Throwable) {}
-            }
+                ServiceRestartReceiver.scheduleAlarm(appContext, 2)
+            } catch (_: Throwable) {}
         }
     }
 
