@@ -24,6 +24,23 @@ abstract class VpnBridge {
   Future<void> connect(VpnConfig config);
   Future<void> disconnect();
 
+  /// ✅ إعادة تشغيل النفق (kick).
+  ///
+  /// يُستخدم من:
+  /// - SettingsScreen (زر "إعادة تشغيل الخدمة")
+  /// - أي مكان يحتاج إعادة اتصال سريعة دون قطع كامل
+  ///
+  /// السلوك المتوقع:
+  /// - Android: يستدعي `MyVpnService.kick()` عبر MethodChannel
+  ///   (يعيد الاتصال باستخدام lastArgs المحفوظة في الخدمة).
+  /// - Desktop: disconnect + connectLastConfig.
+  /// - iOS: غير مدعوم → يرمي UnimplementedError.
+  ///
+  /// التنفيذ الافتراضي: يرمي UnimplementedError.
+  Future<void> kick() async {
+    throw UnimplementedError('kick() not implemented in this bridge');
+  }
+
   /// ✅ إعادة الاتصال بآخر إعدادات محفوظة.
   ///
   /// يُستخدم من:
