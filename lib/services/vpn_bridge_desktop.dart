@@ -234,7 +234,6 @@ class VpnBridgeDesktop implements VpnBridge {
       }
 
       if (exitCode == 0) {
-        // ✅ احفظ الإعدادات على القرص للاستخدام لاحقاً
         await _saveLastConfig(config);
 
         _emit(VpnState(
@@ -614,7 +613,6 @@ class VpnBridgeDesktop implements VpnBridge {
     ));
 
     try {
-      // ✅ timeout خارجي — لا تنتظر أكثر من 5 ثوانٍ
       await _forceDown(activeName ?? _tunnelName ?? '')
           .timeout(_disconnectTimeout);
     } on TimeoutException {
@@ -630,6 +628,42 @@ class VpnBridgeDesktop implements VpnBridge {
       _lastConfig = null;
       _reconnectAttempts = 0;
       _emit(const VpnState(status: VpnStatus.disconnected));
+    }
+  }
+
+  // ✅ إعادة تشغيل النفق (public kick).
+  //
+  // على سطح المكتب: يعيد رفع النفق (down + up) عبر `_invokeKick()`.
+  // - يتحقق من أن الحالة connected (وإلا يرمي).
+  // - يلغي أي debounce معلق أولاً.
+  // - يرمي VpnException عند الفشل.
+  @override
+  Future<void> kick() async {
+    // ألغِ أي debounce معلق — نريد kick فوري
+    _kickDebounce?.cancel();
+    _kickDebounce = null;
+
+    if (!_isRealDesktop) {
+      throw VpnException(
+        'VPN غير مدعوم على هذه المنصة',
+        code: 'UNSUPPORTED_PLATFORM',
+      );
+    }
+
+    if (_state.status != VpnStatus.connected) {
+      throw VpnException(
+        'VPN غير متصل — لا يمكن إعادة التشغيل',
+        code: 'NOT_CONNECTED',
+      );
+    }
+
+    try {
+      await _invokeKick();
+    } catch (e) {
+      throw VpnException(
+        'فشل إعادة تشغيل النفق: $e',
+        code: 'KICK_FAILED',
+      );
     }
   }
 
@@ -797,10 +831,8 @@ class VpnBridgeDesktop implements VpnBridge {
   // ------------------------------------------------------------------
   @override
   Future<Map<String, dynamic>?> getLastConfig() async {
-    // 1. في الذاكرة أولاً
     if (_lastConfig != null) return _lastConfig!.toJson();
 
-    // 2. اقرأ من ملف JSON على القرص
     try {
       final dir = await getApplicationSupportDirectory();
       final metaFile = File(p.join(dir.path, 'last_config.json'));
@@ -815,9 +847,6 @@ class VpnBridgeDesktop implements VpnBridge {
     }
   }
 
-  // ------------------------------------------------------------------
-  // ✅ configFromLastSaved — مطلوب لتطبيق VpnBridge
-  // ------------------------------------------------------------------
   @override
   Future<VpnConfig> configFromLastSaved() async {
     if (_lastConfig != null) return _lastConfig!;
@@ -851,9 +880,6 @@ class VpnBridgeDesktop implements VpnBridge {
     }
   }
 
-  // ------------------------------------------------------------------
-  // ✅ _saveLastConfig — يحفظ على القرص
-  // ------------------------------------------------------------------
   Future<void> _saveLastConfig(VpnConfig cfg) async {
     _lastConfig = cfg;
     try {
