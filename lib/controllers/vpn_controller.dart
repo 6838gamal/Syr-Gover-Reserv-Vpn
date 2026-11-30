@@ -28,15 +28,19 @@ class VpnController extends ChangeNotifier {
   bool get isNetworkUntrusted => _linkHealth == LinkHealth.down;
 
   int _consecutiveFails = 0;
-  static const _failsBeforeDown = 3; // 3×10s = 30s قبل إعلان الانقطاع
+  static const _failsBeforeDown = 3; // 3×30s = 90s قبل إعلان الانقطاع
 
   DateTime? _outageStart;
   DateTime? _lastKickAt;
+  DateTime? _lastNetworkChangeAt;   // ✅ جديد
   String? _lastNetworkKey;
 
   static const _minKickInterval = Duration(seconds: 90);
   static const _restartAfterOutage = Duration(seconds: 60);
-  static const _watchdogInterval = Duration(seconds: 10);
+  // ✅ زيادة من 10s إلى 30s — يتوافق مع VpnHealthMonitor في Kotlin
+  static const _watchdogInterval = Duration(seconds: 30);
+  // ✅ جديد: debounce لتغيّر الشبكة
+  static const _minNetworkChangeInterval = Duration(seconds: 30);
 
   // ── إعدادات ─────────────────────────────────────────────────
   bool _autoReconnectEnabled = true;
@@ -58,7 +62,7 @@ class VpnController extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ── آخر حالة معروفة (refreshState الهادئ) ───────────────────
+  // ── آخر حالة معروفة ─────────────────────────────────────────
   VpnStatus? _lastLoggedStatus;
 
   // ── تسلسل العمليات ──────────────────────────────────────────
@@ -83,8 +87,7 @@ class VpnController extends ChangeNotifier {
   VpnController(this.bridge) {
     _stateSub = bridge.stateStream.listen(_onStateChanged);
     _healthSub = bridge.healthStream.listen(_applyHealthFromStream);
-    _networkSub =
-        NetworkIdentity.watch().listen(_onNetworkIdentityChanged);
+    _networkSub = NetworkIdentity.watch().listen(_onNetworkIdentityChanged);
     _startNetworkWatchdog();
     _bootstrap();
   }
@@ -199,7 +202,7 @@ class VpnController extends ChangeNotifier {
   }
 
   // ===========================================================================
-  // تغيّر هوية الشبكة — استجابة فورية
+  // تغيّر هوية الشبكة — استجابة فورية (مع debounce)
   // ===========================================================================
 
   void _onNetworkIdentityChanged(String? key) {
@@ -211,10 +214,18 @@ class VpnController extends ChangeNotifier {
     if (!_autoReconnectEnabled) return;
     if (state.status != VpnStatus.connected) return;
 
-    // ✅ أبلغ الجسر فوراً (لديه debounce داخلي) — يسرّع إعادة الاتصال
-    unawaited(_safeKick());
+    // ✅ debounce: تجاهل التغييرات المتكررة خلال 30 ثانية
+    final now = DateTime.now();
+    if (_lastNetworkChangeAt != null &&
+        now.difference(_lastNetworkChangeAt!) < _minNetworkChangeInterval) {
+      log(
+          'network change debounced (last was ${now.difference(_lastNetworkChangeAt!).inSeconds}s ago)',
+          level: LogLevel.warn);
+      return;
+    }
+    _lastNetworkChangeAt = now;
 
-    // ✅ ضع health في suspect — watchdog سيقرر
+    unawaited(_safeKick());
     _applyHealth(LinkHealth.suspect);
   }
 
@@ -234,6 +245,16 @@ class VpnController extends ChangeNotifier {
 
     if (state.status != VpnStatus.connected) {
       _resetHealth();
+      return;
+    }
+
+    // ✅ إذا كانت الصحة good، لا تستدعي probeHealth (تجنب فشل كاذب)
+    if (_linkHealth == LinkHealth.good) {
+      // تحقق خفيف من تغيّر الشبكة فقط
+      final key = await NetworkIdentity.currentKey();
+      if (key != null && key != _lastNetworkKey) {
+        _lastNetworkKey = key;
+      }
       return;
     }
 
@@ -291,6 +312,7 @@ class VpnController extends ChangeNotifier {
           _linkHealth = LinkHealth.good;
           _syncKillSwitch(false);
 
+          // ✅ kick فقط إذا كان الانقطاع طويلاً (>60s) ولم نكيك خلال 90s
           if (outage >= _restartAfterOutage && _canKick()) {
             _lastKickAt = now;
             log('long outage (${outage.inSeconds}s) → onNetworkChanged',
@@ -356,8 +378,6 @@ class VpnController extends ChangeNotifier {
     return _serialize(() => _doConnect(config));
   }
 
-  /// ✅ جديد — إعادة الاتصال بآخر إعدادات محفوظة.
-  /// يُستخدم من شريط النظام (Desktop) أو Autostart.
   Future<bool> connectLastConfig() {
     return _serialize(() async {
       log('connectLastConfig requested');
@@ -380,6 +400,7 @@ class VpnController extends ChangeNotifier {
 
     _resetHealth();
     _lastKickAt = null;
+    _lastNetworkChangeAt = null;   // ✅ إعادة تعيين debounce
     _lastNetworkKey = await NetworkIdentity.currentKey();
 
     try {
@@ -455,7 +476,6 @@ class VpnController extends ChangeNotifier {
     _networkSub?.cancel();
     _healthSub?.cancel();
     _stateSub?.cancel();
-    // ❌ لا نستدعي bridge.dispose() — الـ singleton يُعاش
     super.dispose();
   }
 }
