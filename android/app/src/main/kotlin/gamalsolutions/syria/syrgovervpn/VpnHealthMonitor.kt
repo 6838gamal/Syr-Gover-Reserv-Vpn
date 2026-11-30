@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.VpnService
 import android.os.SystemClock
 import kotlinx.coroutines.*
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 
@@ -20,7 +19,7 @@ import java.net.Socket
 class VpnHealthMonitor(
     private val context: Context,
     private val networkMonitor: NetworkMonitor,
-    private val vpnService: VpnService? = MyVpnService.instance
+    private val vpnService: VpnService? = MyVpnService.getInstance()
 ) {
 
     private val TAG = "VpnHealth"
@@ -37,9 +36,9 @@ class VpnHealthMonitor(
 
     // ✅ خوادم DNS متعددة للاختبار (fallback)
     private val dnsServers = listOf(
-        "1.1.1.1" to 53,      // Cloudflare
-        "8.8.8.8" to 53,      // Google
-        "9.9.9.9" to 53,      // Quad9
+        "1.1.1.1" to 53,       // Cloudflare
+        "8.8.8.8" to 53,       // Google
+        "9.9.9.9" to 53,       // Quad9
         "208.67.222.222" to 53 // OpenDNS
     )
 

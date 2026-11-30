@@ -124,8 +124,12 @@ class MyVpnService : VpnService() {
             }
         }
 
+        // ✅ الحقل يبقى private (لا يمكن تعديله من الخارج)
         @Volatile
         private var instance: MyVpnService? = null
+
+        // ✅ getter عام للقراءة فقط — يستخدمه VpnHealthMonitor
+        internal fun getInstance(): MyVpnService? = instance
 
         fun start(ctx: Context, args: Map<String, Any>) {
             Log.d(TAG, "MyVpnService.start args=${args.keys}")
