@@ -3,9 +3,7 @@ package gamalsolutions.syria.syrgovervpn
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.job.JobInfo
 import android.app.job.JobScheduler
-import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.util.Log
@@ -18,7 +16,7 @@ class MyVpnApp : Application() {
     companion object {
         private const val TAG = "VPN_TAG"
 
-        // مفاتيح SharedPreferences الموحّدة
+        // مفاتيح SharedPreferences الموحّدة — مصدر واحد للحقيقة
         const val PREFS_NAME = "vpn_prefs"
         const val KEY_AUTO_START = "auto_start"
         const val KEY_LAST_START_ATTEMPT = "last_start_attempt"
@@ -31,7 +29,6 @@ class MyVpnApp : Application() {
         var instance: MyVpnApp? = null
             private set
 
-        // ✅ NEW: مراقبو الشبكة والصحة — متاحان عالمياً
         @Volatile
         var networkMonitor: NetworkMonitor? = null
             private set
@@ -45,8 +42,7 @@ class MyVpnApp : Application() {
         super.onCreate()
         instance = this
 
-        // ✅ NEW: تهيئة المسجل أولاً — قبل أي شيء آخر
-        //    (حتى لو فشل شيء بعده، نريد تسجيله)
+        // تهيئة المسجل أولاً
         safeInit("VpnLogger") {
             VpnLogger.init(this)
             VpnLogger.log(TAG, "MyVpnApp.onCreate (pkg=$packageName, sdk=${Build.VERSION.SDK_INT})")
@@ -54,10 +50,10 @@ class MyVpnApp : Application() {
 
         Log.d(TAG, "MyVpnApp.onCreate (pkg=$packageName, sdk=${Build.VERSION.SDK_INT})")
 
-        // ✅ NEW: التقاط أي انهيار غير معالج — أهم شيء للتشخيص
+        // التقاط أي انهيار غير معالج
         safeInit("GlobalExceptionHandler") { setupGlobalExceptionHandler() }
 
-        // 1. قنوات الإشعارات أولاً (قبل أي شيء قد يظهر إشعاراً)
+        // 1. قنوات الإشعارات
         safeInit("NotificationChannels") { createNotificationChannels() }
 
         // 2. VpnStateBus
@@ -65,7 +61,7 @@ class MyVpnApp : Application() {
             VpnStateBus.init(this)
         }
 
-        // ✅ NEW: مراقب الشبكة (Wi-Fi / Cellular / القطع)
+        // 3. مراقب الشبكة
         safeInit("NetworkMonitor") {
             val nm = NetworkMonitor(this)
             nm.start()
@@ -73,7 +69,7 @@ class MyVpnApp : Application() {
             VpnLogger.log(TAG, "NetworkMonitor started")
         }
 
-        // ✅ NEW: مراقب صحة VPN (كل 30 ثانية)
+        // 4. مراقب صحة VPN
         safeInit("VpnHealthMonitor") {
             val nm = networkMonitor ?: NetworkMonitor(this).also { it.start(); networkMonitor = it }
             val hm = VpnHealthMonitor(this, nm)
@@ -82,7 +78,7 @@ class MyVpnApp : Application() {
             VpnLogger.log(TAG, "VpnHealthMonitor started")
         }
 
-        // 3. متتبع دورة حياة التطبيق
+        // 5. متتبع دورة حياة التطبيق
         safeInit("ProcessLifecycle") {
             ProcessLifecycleOwner.get().lifecycle.addObserver(
                 object : DefaultLifecycleObserver {
@@ -103,11 +99,10 @@ class MyVpnApp : Application() {
             )
         }
 
-        // 4. جدولة JobScheduler للمراقبة الدورية (15 دقيقة)
+        // 6. جدولة JobScheduler للمراقبة الدورية
         safeInit("WatchdogSchedule") { ensureWatchdogScheduled() }
 
-        // 5. إن كان auto_start مفعّلاً، حاول تشغيل VPN الآن
-        //    (مفيد عند فتح التطبيق بعد إعادة تشغيل الجهاز بدون استلام BOOT)
+        // 7. إن كان auto_start مفعّلاً، حاول تشغيل VPN الآن
         safeInit("AutoStartOnAppCreate") {
             if (isAutoStartEnabled()) {
                 Log.d(TAG, "auto_start enabled — scheduling immediate restart check")
@@ -120,7 +115,7 @@ class MyVpnApp : Application() {
     }
 
     // ============================================================
-    // ✅ NEW: التقاط الاستثناءات غير المعالجة
+    // التقاط الاستثناءات غير المعالجة
     // ============================================================
     private fun setupGlobalExceptionHandler() {
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -132,10 +127,8 @@ class MyVpnApp : Application() {
                     throwable
                 )
                 VpnLogger.log("UNCAUGHT", "App will crash — see errors log")
-                // نسجل أيضاً في logcat لسهولة adb logcat
                 Log.e(TAG, "UNCAUGHT EXCEPTION in thread ${thread.name}", throwable)
             } catch (_: Throwable) {}
-            // استدعِ المعالج الافتراضي (ليُغلق التطبيق بشكل طبيعي)
             defaultHandler?.uncaughtException(thread, throwable)
         }
         Log.d(TAG, "Global exception handler installed")
@@ -180,40 +173,26 @@ class MyVpnApp : Application() {
     }
 
     // ============================================================
-    // JobScheduler — مراقب دوري كل 15 دقيقة
+    // JobScheduler — تفويض إلى BootJobService (مصدر واحد)
     // ============================================================
-    fun ensureWatchdogScheduled() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
-        try {
-            val js = getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
-
-            val pending = js.allPendingJobs?.any { it.id == JOB_ID_WATCHDOG } == true
-            if (pending) {
-                Log.d(TAG, "Watchdog already scheduled")
-                return
-            }
-
-            val component = ComponentName(this, BootJobService::class.java)
-            val info = JobInfo.Builder(JOB_ID_WATCHDOG, component)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPersisted(true)
-                .setPeriodic(15 * 60 * 1000L)
-                .setOverrideDeadline(20 * 60 * 1000L)
-                .build()
-
-            val result = js.schedule(info)
-            Log.d(TAG, "Watchdog scheduled result=$result")
-            VpnLogger.log(TAG, "Watchdog scheduled result=$result")
+    /**
+     * ✅ تم الإصلاح: تفويض كامل إلى BootJobService.schedule()
+     *    وإرجاع Boolean حقيقي بدلاً من تجاهل النتيجة.
+     */
+    fun ensureWatchdogScheduled(): Boolean {
+        return try {
+            BootJobService.schedule(this)
+            true
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to schedule watchdog", e)
             VpnLogger.error(TAG, "Failed to schedule watchdog", e)
+            false
         }
     }
 
     fun cancelWatchdog() {
         try {
-            val js = getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
-            js.cancel(JOB_ID_WATCHDOG)
+            BootJobService.cancel(this)
             Log.d(TAG, "Watchdog cancelled")
             VpnLogger.log(TAG, "Watchdog cancelled")
         } catch (e: Throwable) {
@@ -223,7 +202,7 @@ class MyVpnApp : Application() {
     }
 
     // ============================================================
-    // SharedPreferences helpers
+    // SharedPreferences helpers — مصدر واحد للحقيقة
     // ============================================================
     fun isAutoStartEnabled(): Boolean {
         return try {
@@ -276,12 +255,9 @@ class MyVpnApp : Application() {
             block()
         } catch (e: Throwable) {
             Log.e(TAG, "$name failed: ${e.javaClass.simpleName}: ${e.message}", e)
-            // ✅ NEW: سجل في الملف أيضاً
             try {
                 VpnLogger.error("MyVpnApp.safeInit", "$name failed", e)
-            } catch (_: Throwable) {
-                // VpnLogger قد لا يكون مهيأً بعد — تجاهل
-            }
+            } catch (_: Throwable) {}
         }
     }
 }
