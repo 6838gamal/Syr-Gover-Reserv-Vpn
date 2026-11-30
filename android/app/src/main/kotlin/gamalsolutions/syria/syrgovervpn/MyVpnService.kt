@@ -17,7 +17,7 @@ import com.wireguard.config.Config
 import kotlinx.coroutines.*
 
 // ==================================================================
-// NotificationErrorLogger  (بدون تغيير جوهري — أضفنا VpnLogger.error)
+// NotificationErrorLogger  (بدون تغيير جوهري)
 // ==================================================================
 object NotificationErrorLogger {
     private const val TAG = "NOTIF_LOG"
@@ -45,7 +45,6 @@ object NotificationErrorLogger {
             f.appendText(msg + "\n")
         } catch (_: Throwable) {}
 
-        // ✅ NEW: سجّل أيضاً في VpnLogger (errors_*.txt)
         try { VpnLogger.error("NotificationErrorLogger.$stage", msg, error) } catch (_: Throwable) {}
 
         try { VpnStateBus.emit("notification_error", msg) } catch (_: Throwable) {}
@@ -78,6 +77,9 @@ class MyVpnService : VpnService() {
         const val ACTION_STOP  = ACTION_DISCONNECT
         const val ACTION_RESTART = ACTION_KICK
 
+        // ✅ حد أقصى لمحاولات إعادة الاتصال التلقائي عند restart=null
+        private const val MAX_AUTO_RECONNECT = 3
+
         @Volatile
         var isRunning: Boolean = false
             private set
@@ -99,7 +101,7 @@ class MyVpnService : VpnService() {
 
         fun start(ctx: Context, args: Map<String, Any>) {
             Log.d(TAG, "MyVpnService.start args=${args.keys}")
-            VpnLogger.log(TAG, "MyVpnService.start args=${args.keys}")   // ✅ NEW
+            VpnLogger.log(TAG, "MyVpnService.start args=${args.keys}")
 
             val i = Intent(ctx, MyVpnService::class.java).apply {
                 action = ACTION_CONNECT
@@ -117,11 +119,11 @@ class MyVpnService : VpnService() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     if (AppLifecycle.isForeground) {
                         Log.d(TAG, "startService (app in foreground)")
-                        VpnLogger.log(TAG, "startService (app in foreground)")   // ✅ NEW
+                        VpnLogger.log(TAG, "startService (app in foreground)")
                         ctx.startService(i)
                     } else {
                         Log.d(TAG, "startForegroundService (app in background)")
-                        VpnLogger.log(TAG, "startForegroundService (app in background)")   // ✅ NEW
+                        VpnLogger.log(TAG, "startForegroundService (app in background)")
                         ctx.startForegroundService(i)
                     }
                 } else {
@@ -129,7 +131,7 @@ class MyVpnService : VpnService() {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "service start failed", e)
-                VpnLogger.error(TAG, "service start failed", e)   // ✅ NEW
+                VpnLogger.error(TAG, "service start failed", e)
                 NotificationErrorLogger.log(ctx, "start/startService", e)
                 try { VpnStateBus.emit("error", e.message ?: e.toString()) } catch (_: Throwable) {}
                 throw e
@@ -138,7 +140,7 @@ class MyVpnService : VpnService() {
 
         fun stop(ctx: Context) {
             Log.d(TAG, "MyVpnService.stop")
-            VpnLogger.log(TAG, "MyVpnService.stop")   // ✅ NEW
+            VpnLogger.log(TAG, "MyVpnService.stop")
             try {
                 val i = Intent(ctx, MyVpnService::class.java).apply {
                     action = ACTION_DISCONNECT
@@ -150,28 +152,54 @@ class MyVpnService : VpnService() {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "stop failed", e)
-                VpnLogger.error(TAG, "stop failed", e)   // ✅ NEW
+                VpnLogger.error(TAG, "stop failed", e)
                 NotificationErrorLogger.log(ctx, "stop/startService", e)
             }
         }
 
-        fun kick() {
+        /**
+         * ✅ kick يعيد Boolean، وإذا كانت الخدمة لا تعمل يحاول إعادة تشغيلها.
+         */
+        fun kick(): Boolean {
             Log.d(TAG, "MyVpnService.kick")
-            VpnLogger.log(TAG, "MyVpnService.kick")   // ✅ NEW
-            instance?.let { svc ->
+            VpnLogger.log(TAG, "MyVpnService.kick")
+
+            val svc = instance
+            if (svc != null) {
                 svc.scope.launch {
                     try { svc.reconnect() }
                     catch (e: Throwable) {
                         Log.e(TAG, "kick reconnect failed", e)
-                        VpnLogger.error(TAG, "kick reconnect failed", e)   // ✅ NEW
+                        VpnLogger.error(TAG, "kick reconnect failed", e)
                         NotificationErrorLogger.log(svc, "kick/reconnect", e)
                         try { VpnStateBus.emit("error", e.message ?: e.toString()) } catch (_: Throwable) {}
                     }
                 }
-            } ?: run {
-                Log.w(TAG, "kick called but service not running")
-                VpnLogger.log(TAG, "kick called but service not running")   // ✅ NEW
+                return true
             }
+
+            // الخدمة لا تعمل — حاول إعادة تشغيلها
+            Log.w(TAG, "kick called but service not running — attempting restart")
+            VpnLogger.log(TAG, "kick called but service not running — attempting restart")
+            val ctx = appContext
+            if (ctx != null) {
+                return try {
+                    val i = Intent(ctx, MyVpnService::class.java).apply {
+                        action = ACTION_CONNECT
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        ctx.startForegroundService(i)
+                    } else {
+                        ctx.startService(i)
+                    }
+                    true
+                } catch (e: Throwable) {
+                    Log.e(TAG, "kick restart failed", e)
+                    VpnLogger.error(TAG, "kick restart failed", e)
+                    false
+                }
+            }
+            return false
         }
     }
 
@@ -183,13 +211,16 @@ class MyVpnService : VpnService() {
 
     @Volatile private var isConnecting = false
     @Volatile private var isDestroying = false
+    @Volatile private var isManualStop = false      // ✅ جديد
+    @Volatile private var isRevoked = false         // ✅ جديد
+    @Volatile private var autoReconnectAttempts = 0 // ✅ جديد
 
     internal val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     override fun onCreate() {
         super.onCreate()
         Log.d(TAG, "onCreate")
-        VpnLogger.log(TAG, "onCreate")   // ✅ NEW
+        VpnLogger.log(TAG, "onCreate")
 
         instance = this
         isRunning = true
@@ -203,10 +234,10 @@ class MyVpnService : VpnService() {
             try {
                 ServiceRestartReceiver.cancelAlarm(this)
                 Log.d(TAG, "onCreate: cancelled pending restart alarm")
-                VpnLogger.log(TAG, "onCreate: cancelled pending restart alarm")   // ✅ NEW
+                VpnLogger.log(TAG, "onCreate: cancelled pending restart alarm")
             } catch (e: Throwable) {
                 Log.w(TAG, "onCreate cancelAlarm failed", e)
-                VpnLogger.error(TAG, "onCreate cancelAlarm failed", e)   // ✅ NEW
+                VpnLogger.error(TAG, "onCreate cancelAlarm failed", e)
             }
         } catch (e: Throwable) {
             NotificationErrorLogger.log(this, "onCreate/startForeground", e)
@@ -216,15 +247,26 @@ class MyVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "onStartCommand action=${intent?.action}")
-        VpnLogger.log(TAG, "onStartCommand action=${intent?.action} startId=$startId")   // ✅ NEW
+        VpnLogger.log(TAG, "onStartCommand action=${intent?.action} startId=$startId")
 
         if (intent == null) {
             Log.w(TAG, "Restarted by system (START_STICKY/Always-On) — attempting auto-reconnect")
-            VpnLogger.log(TAG, "Restarted by system (START_STICKY/Always-On)")   // ✅ NEW
+            VpnLogger.log(TAG, "Restarted by system (START_STICKY/Always-On)")
             NotificationErrorLogger.log(
                 this, "onStartCommand/systemRestart", null,
                 "intent=null → START_STICKY or Always-On restart"
             )
+
+            // ✅ حماية من حلقة لا نهائية
+            if (autoReconnectAttempts >= MAX_AUTO_RECONNECT) {
+                Log.w(TAG, "autoReconnect: max attempts reached — stopping sticky loop")
+                VpnLogger.log(TAG, "autoReconnect: max attempts reached — stopping")
+                isRunning = false
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            autoReconnectAttempts++
+
             try {
                 startForegroundSafe(buildNotification("جارٍ إعادة الاتصال..."))
             } catch (_: Throwable) {}
@@ -233,61 +275,49 @@ class MyVpnService : VpnService() {
             return START_STICKY
         }
 
+        // ✅ إعادة تعيين العداد عند أي أمر صريح
+        autoReconnectAttempts = 0
+
         return when (intent.action) {
             ACTION_CONNECT -> { handleConnectIntent(intent); START_STICKY }
             ACTION_DISCONNECT -> { handleDisconnectIntent(); START_NOT_STICKY }
             ACTION_KICK -> { kick(); START_STICKY }
             else -> {
                 Log.w(TAG, "unknown action: ${intent.action}")
-                VpnLogger.log(TAG, "unknown action: ${intent.action}")   // ✅ NEW
+                VpnLogger.log(TAG, "unknown action: ${intent.action}")
                 START_NOT_STICKY
             }
         }
     }
 
     // ==================================================================
-    // onTaskRemoved — إعادة تشغيل فورية + شبكتا أمان
+    // onTaskRemoved — شبكات أمان فقط (الخدمة لم تتوقف أصلاً)
     // ==================================================================
     override fun onTaskRemoved(rootIntent: Intent?) {
         Log.w(TAG, "onTaskRemoved — app swiped from recents")
-        VpnLogger.log(TAG, "onTaskRemoved — app swiped from recents")   // ✅ NEW
+        VpnLogger.log(TAG, "onTaskRemoved — app swiped from recents")
         NotificationErrorLogger.log(this, "onTaskRemoved", null, "app removed from recents")
 
-        // 1) إعادة تشغيل فورية
-        try {
-            val restartIntent = Intent(applicationContext, MyVpnService::class.java).apply {
-                action = ACTION_CONNECT
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(restartIntent)
-            } else {
-                startService(restartIntent)
-            }
-            Log.d(TAG, "onTaskRemoved: immediate restart triggered")
-            VpnLogger.log(TAG, "onTaskRemoved: immediate restart triggered")   // ✅ NEW
-        } catch (e: Throwable) {
-            Log.w(TAG, "onTaskRemoved immediate restart failed", e)
-            VpnLogger.error(TAG, "onTaskRemoved immediate restart failed", e)   // ✅ NEW
-            NotificationErrorLogger.log(this, "onTaskRemoved/restart", e)
-        }
+        // ✅ لا نعيد تشغيل الخدمة — هي بالفعل تعمل.
+        //    نكتفي بشبكات الأمان لضمان بقائها.
 
-        // 2) شبكة أمان: Alarm فوري
+        // 1) Alarm فوري
         try {
             ServiceRestartReceiver.scheduleAlarm(this, 0)
             Log.d(TAG, "onTaskRemoved: alarm(0) scheduled as safety net")
-            VpnLogger.log(TAG, "onTaskRemoved: alarm(0) scheduled")   // ✅ NEW
+            VpnLogger.log(TAG, "onTaskRemoved: alarm(0) scheduled")
         } catch (e: Throwable) {
             Log.w(TAG, "onTaskRemoved scheduleAlarm failed", e)
-            VpnLogger.error(TAG, "onTaskRemoved scheduleAlarm failed", e)   // ✅ NEW
+            VpnLogger.error(TAG, "onTaskRemoved scheduleAlarm failed", e)
         }
 
-        // 3) شبكة أمان ثانية: JobScheduler
+        // 2) JobScheduler كشبكة أمان ثانية
         try {
             ServiceRestartReceiver.scheduleJob(this, 5_000L)
             Log.d(TAG, "onTaskRemoved: JobScheduler safety net scheduled")
-            VpnLogger.log(TAG, "onTaskRemoved: JobScheduler safety net scheduled")   // ✅ NEW
+            VpnLogger.log(TAG, "onTaskRemoved: JobScheduler safety net scheduled")
         } catch (e: Throwable) {
-            VpnLogger.error(TAG, "onTaskRemoved scheduleJob failed", e)   // ✅ NEW
+            VpnLogger.error(TAG, "onTaskRemoved scheduleJob failed", e)
         }
 
         super.onTaskRemoved(rootIntent)
@@ -295,11 +325,16 @@ class MyVpnService : VpnService() {
 
     override fun onRevoke() {
         Log.w(TAG, "onRevoke — VPN permission revoked by system")
-        VpnLogger.log(TAG, "onRevoke — VPN permission revoked")   // ✅ NEW
+        VpnLogger.log(TAG, "onRevoke — VPN permission revoked")
         NotificationErrorLogger.log(this, "onRevoke", null, "permission revoked")
+
+        // ✅ ضع flag قبل stopSelf لمنع onDestroy من الجدولة
+        isRevoked = true
+        isManualStop = true
+
         try { VpnStateBus.emit("error", "تم سحب صلاحية VPN") } catch (_: Throwable) {}
 
-        VpnLogger.state("UNKNOWN", "REVOKED", "onRevoke")   // ✅ NEW
+        VpnLogger.state("UNKNOWN", "REVOKED", "onRevoke")
 
         try {
             tunnel?.let { t -> backend?.setState(t, Tunnel.State.DOWN, null) }
@@ -314,11 +349,11 @@ class MyVpnService : VpnService() {
             if (app?.isAutoStartEnabled() == true) {
                 ServiceRestartReceiver.scheduleAlarm(this, 60)
                 Log.d(TAG, "onRevoke: scheduled restart in 60min")
-                VpnLogger.log(TAG, "onRevoke: scheduled restart in 60min")   // ✅ NEW
+                VpnLogger.log(TAG, "onRevoke: scheduled restart in 60min")
             }
         } catch (e: Throwable) {
             Log.w(TAG, "onRevoke scheduleAlarm failed", e)
-            VpnLogger.error(TAG, "onRevoke scheduleAlarm failed", e)   // ✅ NEW
+            VpnLogger.error(TAG, "onRevoke scheduleAlarm failed", e)
         }
 
         stopSelf()
@@ -327,14 +362,14 @@ class MyVpnService : VpnService() {
 
     override fun onDestroy() {
         Log.d(TAG, "onDestroy")
-        VpnLogger.log(TAG, "onDestroy")   // ✅ NEW
+        VpnLogger.log(TAG, "onDestroy")
         isDestroying = true
 
         try {
             tunnel?.let { t -> backend?.setState(t, Tunnel.State.DOWN, null) }
         } catch (e: Throwable) {
             Log.w(TAG, "error bringing tunnel down on destroy", e)
-            VpnLogger.error(TAG, "onDestroy setStateDown failed", e)   // ✅ NEW
+            VpnLogger.error(TAG, "onDestroy setStateDown failed", e)
             NotificationErrorLogger.log(this, "onDestroy/setStateDown", e)
         }
 
@@ -353,24 +388,36 @@ class MyVpnService : VpnService() {
         } catch (_: Throwable) { false }
         val willRestart = app?.isAutoStartEnabled() == true && hasSavedConfig
 
-        VpnLogger.log(TAG, "onDestroy: willRestart=$willRestart hasSavedConfig=$hasSavedConfig")   // ✅ NEW
+        VpnLogger.log(TAG, "onDestroy: willRestart=$willRestart hasSavedConfig=$hasSavedConfig isManualStop=$isManualStop isRevoked=$isRevoked")
 
-        if (willRestart) {
-            Log.d(TAG, "onDestroy: will restart — keeping notification DETACHED")
-            VpnLogger.log(TAG, "onDestroy: keeping notification DETACHED")   // ✅ NEW
-            stopForegroundCompat(removeNotification = false)
-            try {
-                ServiceRestartReceiver.scheduleAlarm(this, 0)
-                ServiceRestartReceiver.scheduleJob(this, 30_000L)
-                VpnLogger.log(TAG, "onDestroy: alarm(0) + job(30s) scheduled")   // ✅ NEW
-            } catch (e: Throwable) {
-                Log.w(TAG, "onDestroy scheduleAlarm/Job failed", e)
-                VpnLogger.error(TAG, "onDestroy scheduleAlarm/Job failed", e)   // ✅ NEW
+        // ✅ منطق القرار الصحيح:
+        // - إغلاق يدوي: إزالة الإشعار، لا جدولة.
+        // - سحب صلاحية: إزالة الإشعار، لا جدولة (onRevoke جدول بالفعل إن لزم).
+        // - قتل قسري + auto_start + config: DETACH + جدولة.
+        when {
+            isManualStop || isRevoked -> {
+                Log.d(TAG, "onDestroy: manual stop or revoked — removing notification, no schedule")
+                VpnLogger.log(TAG, "onDestroy: manual stop or revoked")
+                stopForegroundCompat(removeNotification = true)
             }
-        } else {
-            Log.d(TAG, "onDestroy: manual stop — removing notification")
-            VpnLogger.log(TAG, "onDestroy: manual stop — removing notification")   // ✅ NEW
-            stopForegroundCompat(removeNotification = true)
+            willRestart -> {
+                Log.d(TAG, "onDestroy: will restart — keeping notification DETACHED")
+                VpnLogger.log(TAG, "onDestroy: keeping notification DETACHED")
+                stopForegroundCompat(removeNotification = false)
+                try {
+                    ServiceRestartReceiver.scheduleAlarm(this, 0)
+                    ServiceRestartReceiver.scheduleJob(this, 30_000L)
+                    VpnLogger.log(TAG, "onDestroy: alarm(0) + job(30s) scheduled")
+                } catch (e: Throwable) {
+                    Log.w(TAG, "onDestroy scheduleAlarm/Job failed", e)
+                    VpnLogger.error(TAG, "onDestroy scheduleAlarm/Job failed", e)
+                }
+            }
+            else -> {
+                Log.d(TAG, "onDestroy: no restart — removing notification")
+                VpnLogger.log(TAG, "onDestroy: no restart — removing notification")
+                stopForegroundCompat(removeNotification = true)
+            }
         }
 
         super.onDestroy()
@@ -378,7 +425,7 @@ class MyVpnService : VpnService() {
 
     override fun onLowMemory() {
         Log.w(TAG, "onLowMemory — system is low on memory")
-        VpnLogger.log(TAG, "onLowMemory")   // ✅ NEW
+        VpnLogger.log(TAG, "onLowMemory")
         NotificationErrorLogger.log(this, "onLowMemory", null, "system low memory")
         super.onLowMemory()
     }
@@ -386,7 +433,7 @@ class MyVpnService : VpnService() {
     override fun onTrimMemory(level: Int) {
         Log.w(TAG, "onTrimMemory level=$level")
         if (level >= TRIM_MEMORY_RUNNING_CRITICAL) {
-            VpnLogger.log(TAG, "onTrimMemory CRITICAL level=$level")   // ✅ NEW
+            VpnLogger.log(TAG, "onTrimMemory CRITICAL level=$level")
             NotificationErrorLogger.log(this, "onTrimMemory", null, "critical level=$level")
         }
         super.onTrimMemory(level)
@@ -394,21 +441,31 @@ class MyVpnService : VpnService() {
 
     private fun attemptAutoReconnect() {
         if (isDestroying) {
-            VpnLogger.log(TAG, "attemptAutoReconnect: service is destroying — skip")   // ✅ NEW
+            VpnLogger.log(TAG, "attemptAutoReconnect: service is destroying — skip")
             return
         }
 
+        // ✅ أولاً: جرّب lastArgs (موجود في الذاكرة)
+        val inMemory = lastArgs
+        if (inMemory != null) {
+            Log.i(TAG, "autoReconnect: using in-memory lastArgs")
+            VpnLogger.log(TAG, "autoReconnect: using in-memory lastArgs")
+            connect(inMemory)
+            return
+        }
+
+        // ثانياً: اقرأ من ConfigPersistence
         val savedConfig = try {
             ConfigPersistence.loadLastConfig(this)
         } catch (e: Throwable) {
-            VpnLogger.error(TAG, "autoReconnect loadConfig failed", e)   // ✅ NEW
+            VpnLogger.error(TAG, "autoReconnect loadConfig failed", e)
             NotificationErrorLogger.log(this, "autoReconnect/loadConfig", e)
             null
         }
 
         if (savedConfig == null) {
             Log.w(TAG, "autoReconnect: no saved config — keeping service alive")
-            VpnLogger.log(TAG, "autoReconnect: no saved config")   // ✅ NEW
+            VpnLogger.log(TAG, "autoReconnect: no saved config")
             NotificationErrorLogger.log(this, "autoReconnect", null, "no saved config")
             updateNotification("غير متصل — لا توجد إعدادات محفوظة")
             return
@@ -416,14 +473,14 @@ class MyVpnService : VpnService() {
 
         if (prepare(this) != null) {
             Log.w(TAG, "autoReconnect: VPN permission missing")
-            VpnLogger.log(TAG, "autoReconnect: VPN permission missing")   // ✅ NEW
+            VpnLogger.log(TAG, "autoReconnect: VPN permission missing")
             NotificationErrorLogger.log(this, "autoReconnect", null, "VPN permission missing")
             updateNotification("صلاحية VPN مطلوبة — افتح التطبيق")
             return
         }
 
         Log.i(TAG, "autoReconnect: reconnecting with saved config")
-        VpnLogger.log(TAG, "autoReconnect: reconnecting with saved config")   // ✅ NEW
+        VpnLogger.log(TAG, "autoReconnect: reconnecting with saved config")
         connect(savedConfig)
     }
 
@@ -434,7 +491,7 @@ class MyVpnService : VpnService() {
         }
         if (args.isEmpty()) {
             Log.w(TAG, "connect intent with no args — attempting auto-reconnect")
-            VpnLogger.log(TAG, "connect intent with no args — auto-reconnect")   // ✅ NEW
+            VpnLogger.log(TAG, "connect intent with no args — auto-reconnect")
             attemptAutoReconnect()
             return
         }
@@ -443,7 +500,8 @@ class MyVpnService : VpnService() {
 
     private fun handleDisconnectIntent() {
         Log.d(TAG, "handling disconnect")
-        VpnLogger.log(TAG, "handling disconnect")   // ✅ NEW
+        VpnLogger.log(TAG, "handling disconnect")
+        isManualStop = true   // ✅ تمييز الإغلاق اليدوي
         try { VpnStateBus.emit("disconnecting", null) } catch (_: Throwable) {}
         scope.launch {
             try {
@@ -453,7 +511,7 @@ class MyVpnService : VpnService() {
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "disconnect setState failed", e)
-                VpnLogger.error(TAG, "disconnect setStateDown failed", e)   // ✅ NEW
+                VpnLogger.error(TAG, "disconnect setStateDown failed", e)
                 NotificationErrorLogger.log(this@MyVpnService, "disconnect/setStateDown", e)
                 try { VpnStateBus.emit("error", e.message ?: e.toString()) } catch (_: Throwable) {}
             } finally {
@@ -471,12 +529,12 @@ class MyVpnService : VpnService() {
     private fun connect(args: Map<String, Any>) {
         if (isDestroying) {
             Log.w(TAG, "connect called but service is being destroyed")
-            VpnLogger.log(TAG, "connect called but service is being destroyed")   // ✅ NEW
+            VpnLogger.log(TAG, "connect called but service is being destroyed")
             return
         }
         if (isConnecting) {
             Log.w(TAG, "connect already in progress — ignored")
-            VpnLogger.log(TAG, "connect already in progress — ignored")   // ✅ NEW
+            VpnLogger.log(TAG, "connect already in progress — ignored")
             return
         }
         isConnecting = true
@@ -491,8 +549,8 @@ class MyVpnService : VpnService() {
 
         scope.launch {
             try {
-                VpnLogger.log(TAG, "connect: starting config=$currentConfigName")   // ✅ NEW
-                VpnLogger.state("IDLE", "CONNECTING", "config=$currentConfigName")   // ✅ NEW
+                VpnLogger.log(TAG, "connect: starting config=$currentConfigName")
+                VpnLogger.state("IDLE", "CONNECTING", "config=$currentConfigName")
 
                 try { VpnStateBus.emit("connecting", null, currentConfigName) } catch (_: Throwable) {}
                 updateNotification("جارٍ الاتصال بـ $currentConfigName...")
@@ -500,8 +558,8 @@ class MyVpnService : VpnService() {
                 Log.d(TAG, "checking VPN permission via prepare()")
                 if (prepare(this@MyVpnService) != null) {
                     Log.e(TAG, "prepare() returned non-null → permission missing")
-                    VpnLogger.error(TAG, "connect: prepare() returned non-null — VPN permission missing", null)   // ✅ NEW
-                    VpnLogger.state("CONNECTING", "FAILED", "VPN permission missing")   // ✅ NEW
+                    VpnLogger.error(TAG, "connect: prepare() returned non-null — VPN permission missing", null)
+                    VpnLogger.state("CONNECTING", "FAILED", "VPN permission missing")
                     NotificationErrorLogger.log(this@MyVpnService, "connect/prepare", null, "VPN permission missing")
                     try { VpnStateBus.emit("error", "صلاحية VPN مطلوبة") } catch (_: Throwable) {}
                     updateNotification("صلاحية VPN مطلوبة — افتح التطبيق")
@@ -512,9 +570,9 @@ class MyVpnService : VpnService() {
 
                 try {
                     ConfigPersistence.saveLastConfig(this@MyVpnService, args)
-                    VpnLogger.log(TAG, "connect: saved config to persistence")   // ✅ NEW
+                    VpnLogger.log(TAG, "connect: saved config to persistence")
                 } catch (e: Throwable) {
-                    VpnLogger.error(TAG, "connect saveLastConfig failed", e)   // ✅ NEW
+                    VpnLogger.error(TAG, "connect saveLastConfig failed", e)
                     NotificationErrorLogger.log(this@MyVpnService, "connect/saveLastConfig", e)
                 }
 
@@ -523,8 +581,8 @@ class MyVpnService : VpnService() {
                     buildConfig(args)
                 } catch (e: Throwable) {
                     Log.e(TAG, "buildConfig failed", e)
-                    VpnLogger.error(TAG, "connect buildConfig failed", e)   // ✅ NEW
-                    VpnLogger.state("CONNECTING", "FAILED", "buildConfig: ${e.message}")   // ✅ NEW
+                    VpnLogger.error(TAG, "connect buildConfig failed", e)
+                    VpnLogger.state("CONNECTING", "FAILED", "buildConfig: ${e.message}")
                     NotificationErrorLogger.log(this@MyVpnService, "connect/buildConfig", e, "args=${args.keys}")
                     try { VpnStateBus.emit("error", "إعدادات غير صالحة: ${e.message}") } catch (_: Throwable) {}
                     updateNotification("إعدادات غير صالحة")
@@ -535,7 +593,7 @@ class MyVpnService : VpnService() {
 
                 if (backend == null) {
                     Log.d(TAG, "creating GoBackend")
-                    VpnLogger.log(TAG, "connect: creating GoBackend")   // ✅ NEW
+                    VpnLogger.log(TAG, "connect: creating GoBackend")
                     backend = GoBackend(this@MyVpnService)
                 }
 
@@ -548,15 +606,16 @@ class MyVpnService : VpnService() {
                     backend!!.setState(t, Tunnel.State.UP, cfg)
                     val elapsed = System.currentTimeMillis() - t0
                     Log.i(TAG, "tunnel UP successfully in ${elapsed}ms")
-                    VpnLogger.log(TAG, "connect: tunnel UP in ${elapsed}ms")   // ✅ NEW
-                    VpnLogger.state("CONNECTING", "UP", "success in ${elapsed}ms")   // ✅ NEW
+                    VpnLogger.log(TAG, "connect: tunnel UP in ${elapsed}ms")
+                    VpnLogger.state("CONNECTING", "UP", "success in ${elapsed}ms")
+                    autoReconnectAttempts = 0  // ✅ نجح الاتصال — أعد تعيين العداد
                     try { VpnStateBus.emit("connected", null, currentConfigName) } catch (_: Throwable) {}
                     updateNotification("متصل — $currentConfigName")
                 } catch (e: Throwable) {
                     val elapsed = System.currentTimeMillis() - t0
                     Log.e(TAG, "WireGuard setState(UP) FAILED after ${elapsed}ms", e)
-                    VpnLogger.error(TAG, "connect setState(UP) failed after ${elapsed}ms", e)   // ✅ NEW
-                    VpnLogger.state("CONNECTING", "FAILED", "setState(UP): ${e.message}")   // ✅ NEW
+                    VpnLogger.error(TAG, "connect setState(UP) failed after ${elapsed}ms", e)
+                    VpnLogger.state("CONNECTING", "FAILED", "setState(UP): ${e.message}")
                     NotificationErrorLogger.log(this@MyVpnService, "connect/setStateUp", e, "config=$currentConfigName")
                     try { VpnStateBus.emit("error", "فشل النفق: ${e.message}") } catch (_: Throwable) {}
                     updateNotification("فشل الاتصال — اضغط لإعادة المحاولة")
@@ -566,8 +625,8 @@ class MyVpnService : VpnService() {
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "connect failed", e)
-                VpnLogger.error(TAG, "connect outer failed", e)   // ✅ NEW
-                VpnLogger.state("CONNECTING", "FAILED", "outer: ${e.message}")   // ✅ NEW
+                VpnLogger.error(TAG, "connect outer failed", e)
+                VpnLogger.state("CONNECTING", "FAILED", "outer: ${e.message}")
                 NotificationErrorLogger.log(this@MyVpnService, "connect/outer", e)
                 try { VpnStateBus.emit("error", e.message ?: e.toString()) } catch (_: Throwable) {}
                 updateNotification("خطأ: ${e.message}")
@@ -585,10 +644,10 @@ class MyVpnService : VpnService() {
 
     internal fun reconnect() {
         Log.d(TAG, "reconnect()")
-        VpnLogger.log(TAG, "reconnect()")   // ✅ NEW
+        VpnLogger.log(TAG, "reconnect()")
         val args = lastArgs ?: run {
             Log.w(TAG, "reconnect: no lastArgs — trying saved config")
-            VpnLogger.log(TAG, "reconnect: no lastArgs — trying saved config")   // ✅ NEW
+            VpnLogger.log(TAG, "reconnect: no lastArgs — trying saved config")
             NotificationErrorLogger.log(this, "reconnect", null, "no lastArgs")
             attemptAutoReconnect()
             return
@@ -598,7 +657,7 @@ class MyVpnService : VpnService() {
             tunnel?.let { t -> backend?.setState(t, Tunnel.State.DOWN, null) }
         } catch (e: Throwable) {
             Log.w(TAG, "reconnect: down failed", e)
-            VpnLogger.error(TAG, "reconnect setStateDown failed", e)   // ✅ NEW
+            VpnLogger.error(TAG, "reconnect setStateDown failed", e)
             NotificationErrorLogger.log(this, "reconnect/setStateDown", e)
         }
         tunnel = null
@@ -608,7 +667,7 @@ class MyVpnService : VpnService() {
 
     private fun buildConfig(args: Map<String, Any>): Config {
         Log.d(TAG, "بناء إعدادات WireGuard...")
-        VpnLogger.log(TAG, "buildConfig: building WireGuard config")   // ✅ NEW
+        VpnLogger.log(TAG, "buildConfig: building WireGuard config")
 
         fun req(key: String): String {
             val v = args[key] as? String
@@ -644,7 +703,7 @@ class MyVpnService : VpnService() {
         }
 
         Log.d(TAG, "MTU: $mtu, Keepalive: $keepalive")
-        VpnLogger.log(TAG, "buildConfig: MTU=$mtu Keepalive=$keepalive dns=$dns endpoint=$endpoint")   // ✅ NEW
+        VpnLogger.log(TAG, "buildConfig: MTU=$mtu Keepalive=$keepalive dns=$dns endpoint=$endpoint")
 
         val iface = com.wireguard.config.Interface.Builder()
             .parsePrivateKey(privateKey)
@@ -711,7 +770,7 @@ class MyVpnService : VpnService() {
 
     private fun startForegroundSafe(n: Notification) {
         try {
-            VpnLogger.log(TAG, "startForegroundSafe sdk=${Build.VERSION.SDK_INT}")   // ✅ NEW
+            VpnLogger.log(TAG, "startForegroundSafe sdk=${Build.VERSION.SDK_INT}")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIF_ID, n,
@@ -720,9 +779,9 @@ class MyVpnService : VpnService() {
             } else {
                 startForeground(NOTIF_ID, n)
             }
-            VpnLogger.log(TAG, "startForegroundSafe: OK")   // ✅ NEW
+            VpnLogger.log(TAG, "startForegroundSafe: OK")
         } catch (e: Throwable) {
-            VpnLogger.error(TAG, "startForegroundSafe FAILED", e)   // ✅ NEW
+            VpnLogger.error(TAG, "startForegroundSafe FAILED", e)
             NotificationErrorLogger.log(this, "startForegroundSafe", e, "sdk=${Build.VERSION.SDK_INT}")
             throw e
         }
@@ -739,7 +798,7 @@ class MyVpnService : VpnService() {
                 ) == PackageManager.PERMISSION_GRANTED
                 if (!granted) {
                     Log.w(TAG, "POST_NOTIFICATIONS not granted!")
-                    VpnLogger.log(TAG, "updateNotification: POST_NOTIFICATIONS not granted")   // ✅ NEW
+                    VpnLogger.log(TAG, "updateNotification: POST_NOTIFICATIONS not granted")
                     NotificationErrorLogger.log(
                         this, "updateNotification/permission", null,
                         "POST_NOTIFICATIONS not granted"
@@ -756,7 +815,7 @@ class MyVpnService : VpnService() {
             nm.notify(NOTIF_ID, buildNotification(text))
         } catch (e: Throwable) {
             Log.e(TAG, "فشل تحديث الإشعار", e)
-            VpnLogger.error(TAG, "updateNotification failed: $text", e)   // ✅ NEW
+            VpnLogger.error(TAG, "updateNotification failed: $text", e)
             NotificationErrorLogger.log(this, "updateNotification", e, "text=$text")
             try { VpnStateBus.emit("error", "فشل تحديث الإشعار: ${e.message}") } catch (_: Throwable) {}
         }
@@ -764,7 +823,7 @@ class MyVpnService : VpnService() {
 
     private fun stopForegroundCompat(removeNotification: Boolean = true) {
         try {
-            VpnLogger.log(TAG, "stopForegroundCompat removeNotification=$removeNotification")   // ✅ NEW
+            VpnLogger.log(TAG, "stopForegroundCompat removeNotification=$removeNotification")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 val flag = if (removeNotification) {
                     STOP_FOREGROUND_REMOVE
@@ -777,14 +836,14 @@ class MyVpnService : VpnService() {
                 stopForeground(removeNotification)
             }
         } catch (e: Throwable) {
-            VpnLogger.error(TAG, "stopForegroundCompat failed", e)   // ✅ NEW
+            VpnLogger.error(TAG, "stopForegroundCompat failed", e)
             NotificationErrorLogger.log(this, "stopForegroundCompat", e)
         }
     }
 }
 
 // ------------------------------------------------------------------
-// WgTunnel — يبلغ MyVpnService بحالة النفق
+// WgTunnel
 // ------------------------------------------------------------------
 class WgTunnel(
     private val configName: String = "VPN Config"
@@ -796,10 +855,10 @@ class WgTunnel(
     override fun onStateChange(newState: Tunnel.State) {
         val prev = _state.name
         _state = newState
-        MyVpnService.setTunnelState(newState)  // مزامنة لـ probeHealth
+        MyVpnService.setTunnelState(newState)
 
         Log.d("VPN_TAG", "WgTunnel[$configName].onStateChange → $newState")
-        VpnLogger.state(prev, newState.name, "WgTunnel[$configName].onStateChange")   // ✅ NEW
+        VpnLogger.state(prev, newState.name, "WgTunnel[$configName].onStateChange")
 
         try {
             when (newState) {
