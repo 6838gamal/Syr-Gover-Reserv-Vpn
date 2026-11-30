@@ -10,7 +10,11 @@ import android.util.Log
 
 /**
  * يراقب تغيّر الشبكة (Wi-Fi ↔ بيانات، أو عودة الشبكة بعد انقطاع).
- * عند عودة الشبكة وكان النفق UP → يستدعي kick() لإعادة الاتصال.
+ *
+ * السلوك:
+ *  - إذا عادت الشبكة وكانت الخدمة تعمل → يستدعي kick() لإعادة الاتصال.
+ *  - إذا عادت الشبكة وكانت الخدمة متوقفة و auto_start مفعّل → يعيد تشغيل الخدمة.
+ *  - إذا فُقدت الشبكة → لا يفعل شيئاً (WireGuard يكتشف ذلك بنفسه).
  */
 class ConnectivityReceiver : BroadcastReceiver() {
 
@@ -19,10 +23,20 @@ class ConnectivityReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        val app = context.applicationContext as? MyVpnApp
-        if (app?.isAutoStartEnabled() != true) return
+        val action = intent.action
+        Log.d(TAG, "ConnectivityReceiver: action=$action")
 
-        val hasNet = hasInternet(context)
+        val appContext = context.applicationContext
+        val app = appContext as? MyVpnApp
+
+        // ✅ فحص auto_start
+        if (app?.isAutoStartEnabled() != true) {
+            Log.d(TAG, "ConnectivityReceiver: auto_start disabled — skip")
+            return
+        }
+
+        // ✅ فحص الشبكة
+        val hasNet = hasInternet(appContext)
         Log.d(TAG, "ConnectivityReceiver: hasInternet=$hasNet")
 
         if (!hasNet) {
@@ -30,30 +44,50 @@ class ConnectivityReceiver : BroadcastReceiver() {
             return
         }
 
-        // عادت الشبكة: إذا كانت الخدمة تعمل والنفق ليس UP → أعد المحاولة
+        // ✅ عادت الشبكة
         if (MyVpnService.isRunning) {
+            // الخدمة تعمل → أعد الاتصال عبر kick()
             try {
+                Log.d(TAG, "ConnectivityReceiver: VPN running → kick()")
                 MyVpnService.kick()
-                Log.d(TAG, "ConnectivityReceiver: kick() called")
             } catch (e: Throwable) {
-                Log.w(TAG, "ConnectivityReceiver kick failed", e)
-                NotificationErrorLogger.log(context, "ConnectivityReceiver/kick", e)
+                Log.w(TAG, "ConnectivityReceiver: kick failed", e)
+                NotificationErrorLogger.log(appContext, "ConnectivityReceiver/kick", e)
             }
         } else {
-            // الخدمة متوقفة لكن auto_start مفعّل → أعد تشغيلها
+            // الخدمة متوقفة → أعد تشغيلها إذا كان هناك config محفوظ
+            val hasConfig = try {
+                ConfigPersistence.loadLastConfig(appContext) != null
+            } catch (_: Throwable) { false }
+
+            if (!hasConfig) {
+                Log.d(TAG, "ConnectivityReceiver: no saved config — skip restart")
+                return
+            }
+
+            if (android.net.VpnService.prepare(appContext) != null) {
+                Log.w(TAG, "ConnectivityReceiver: VPN permission missing — skip")
+                return
+            }
+
             try {
-                val i = Intent(context, MyVpnService::class.java).apply {
-                    action = "connect"
+                Log.d(TAG, "ConnectivityReceiver: restarting VPN service")
+                val svc = Intent(appContext, MyVpnService::class.java).apply {
+                    action = MyVpnService.ACTION_START
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(i)
+                    appContext.startForegroundService(svc)
                 } else {
-                    context.startService(i)
+                    appContext.startService(svc)
                 }
-                Log.d(TAG, "ConnectivityReceiver: restarted service")
+                app?.recordStartAttempt()
             } catch (e: Throwable) {
-                Log.w(TAG, "ConnectivityReceiver restart failed", e)
-                NotificationErrorLogger.log(context, "ConnectivityReceiver/restart", e)
+                Log.w(TAG, "ConnectivityReceiver: restart failed", e)
+                NotificationErrorLogger.log(appContext, "ConnectivityReceiver/restart", e)
+                // شبكة أمان
+                try {
+                    ServiceRestartReceiver.scheduleAlarm(appContext, 2)
+                } catch (_: Throwable) {}
             }
         }
     }
