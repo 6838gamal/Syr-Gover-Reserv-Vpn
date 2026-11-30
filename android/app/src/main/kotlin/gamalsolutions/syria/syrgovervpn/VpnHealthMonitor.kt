@@ -1,21 +1,26 @@
 package gamalsolutions.syria.syrgovervpn
 
 import android.content.Context
+import android.net.VpnService
 import android.os.SystemClock
 import kotlinx.coroutines.*
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 
 /**
  * مراقب دوري (كل 30 ثانية) يتحقق من:
  * - هل الخدمة حية؟ (MyVpnService.isRunning)
  * - هل النفق في حالة UP؟ (MyVpnService.currentTunnelState)
- * - هل هناك اتصال إنترنت؟
+ * - هل هناك اتصال إنترنت؟ (عبر الشبكة الحقيقية، ليس عبر النفق)
  * - مدة التشغيل (uptime)
  *
  * يسجل كل شيء في VpnLogger.state() و VpnLogger.network()
  */
 class VpnHealthMonitor(
     private val context: Context,
-    private val networkMonitor: NetworkMonitor
+    private val networkMonitor: NetworkMonitor,
+    private val vpnService: VpnService? = MyVpnService.instance
 ) {
 
     private val TAG = "VpnHealth"
@@ -25,6 +30,18 @@ class VpnHealthMonitor(
     private var lastState: String = "unknown"
     private var lastRunning: Boolean = false
     private var startTimeMs: Long = 0
+
+    // ✅ تتبع فشل الاتصال المتتالي (لتجنب الإنذارات الكاذبة)
+    private var consecutiveConnectivityFails = 0
+    private val maxConnectivityFails = 3  // 3 دورات = 90 ثانية قبل إعلان فشل حقيقي
+
+    // ✅ خوادم DNS متعددة للاختبار (fallback)
+    private val dnsServers = listOf(
+        "1.1.1.1" to 53,      // Cloudflare
+        "8.8.8.8" to 53,      // Google
+        "9.9.9.9" to 53,      // Quad9
+        "208.67.222.222" to 53 // OpenDNS
+    )
 
     fun start(intervalMs: Long = 30_000L) {
         if (job != null) return
@@ -77,26 +94,77 @@ class VpnHealthMonitor(
             "PROBE: running=$running tunnel=$tunnelState uptime=$uptimeStr mem=$memInfo"
         )
 
-        // اختبر الاتصال بالإنترنت
-        testConnectivity()
+        // ✅ اختبر الاتصال بالإنترنت عبر الشبكة الحقيقية (مع protect)
+        if (running && tunnelState == "UP") {
+            testConnectivity()
+        }
     }
 
     /**
-     * اختبار اتصال بسيط بـ DNS عبر Socket (لا يحتاج مكتبات خارجية)
+     * اختبار اتصال بـ DNS عبر Socket مع تمرير عبر VpnService.protect()
+     * هذا يضمن أن الاختبار يمر عبر الشبكة الحقيقية (Wi-Fi/Mobile)
+     * وليس عبر النفق، مما يعطي نتيجة دقيقة.
+     *
+     * ✅ إصلاح المشكلة: بدون protect()، يمر الاختبار عبر النفق
+     *    وإذا كان النفق لا يوجّه DNS، يفشل الاختبار كاذباً.
      */
     private fun testConnectivity() {
-        val t0 = SystemClock.elapsedRealtime()
-        try {
-            val socket = java.net.Socket()
-            socket.connect(java.net.InetSocketAddress("1.1.1.1", 53), 3000)
-            socket.close()
-            val elapsed = SystemClock.elapsedRealtime() - t0
-            VpnLogger.network(TAG, "CONNECTIVITY OK: 1.1.1.1:53 reachable in ${elapsed}ms")
-        } catch (e: Throwable) {
-            val elapsed = SystemClock.elapsedRealtime() - t0
+        val vpn = vpnService
+        if (vpn == null) {
+            VpnLogger.network(TAG, "CONNECTIVITY SKIP: vpnService is null")
+            return
+        }
+
+        // ✅ جرب خوادم DNS متعددة — أول نجاح يكفي
+        for ((host, port) in dnsServers) {
+            val t0 = SystemClock.elapsedRealtime()
+            var socket: Socket? = null
+            try {
+                socket = Socket()
+                // ✅ الحل: تمرير Socket عبر VpnService.protect() لتجاوز النفق
+                val protected = vpn.protect(socket)
+                if (!protected) {
+                    VpnLogger.network(
+                        TAG,
+                        "CONNECTIVITY SKIP: protect() returned false for $host:$port"
+                    )
+                    socket.close()
+                    continue
+                }
+
+                socket.connect(InetSocketAddress(host, port), 3000)
+                socket.close()
+                socket = null
+
+                val elapsed = SystemClock.elapsedRealtime() - t0
+                consecutiveConnectivityFails = 0  // ✅ نجاح → إعادة تعيين العداد
+                VpnLogger.network(
+                    TAG,
+                    "CONNECTIVITY OK: $host:$port reachable in ${elapsed}ms (protected, via real network)"
+                )
+                return  // نجاح — لا حاجة لتجربة خوادم أخرى
+            } catch (e: Throwable) {
+                val elapsed = SystemClock.elapsedRealtime() - t0
+                try { socket?.close() } catch (_: Throwable) {}
+                VpnLogger.network(
+                    TAG,
+                    "CONNECTIVITY TRY FAIL: $host:$port unreachable after ${elapsed}ms (${e.javaClass.simpleName}: ${e.message})"
+                )
+                // جرب الخادم التالي
+            }
+        }
+
+        // ✅ كل الخوادم فشلت — سجل الإنذار مع العداد
+        consecutiveConnectivityFails++
+        if (consecutiveConnectivityFails >= maxConnectivityFails) {
             VpnLogger.network(
                 TAG,
-                "CONNECTIVITY FAIL: 1.1.1.1:53 unreachable after ${elapsed}ms (${e.javaClass.simpleName})"
+                "CONNECTIVITY FAIL: all DNS servers unreachable ($consecutiveConnectivityFails consecutive failures) — real outage"
+            )
+        } else {
+            VpnLogger.network(
+                TAG,
+                "CONNECTIVITY WARN: all DNS servers unreachable (attempt $consecutiveConnectivityFails/$maxConnectivityFails) — waiting"
             )
         }
     }
