@@ -53,6 +53,18 @@ class VpnBridgeStub implements VpnBridge {
   @override
   Future<void> disconnect() async {}
 
+  /// ✅ إعادة تشغيل النفق — غير مدعومة على هذه المنصة.
+  ///
+  /// نرمي VpnException بنفس أسلوب connect/connectLastConfig
+  /// حتى يعرف المستدعي أن العملية غير ممكنة (بدلاً من no-op صامت).
+  @override
+  Future<void> kick() async {
+    throw VpnException(
+      'VPN not supported on this platform',
+      code: 'UNSUPPORTED',
+    );
+  }
+
   // ✅ تنفيذ صريح — يضمن عدم الاعتماد على التنفيذ الافتراضي في الواجهة
   @override
   Future<void> connectLastConfig() async {
