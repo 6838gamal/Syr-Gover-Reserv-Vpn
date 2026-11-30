@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
@@ -17,9 +20,6 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 class MainActivity : FlutterActivity() {
 
@@ -29,6 +29,8 @@ class MainActivity : FlutterActivity() {
         private const val EVENT_CHANNEL = "com.example.myvpn/vpn_events"
         private const val REQUEST_VPN = 1001
         private const val REQUEST_NOTIF = 1002
+        private const val PREFS_BATTERY_OPT = "battery_opt_prompt"
+        private const val KEY_BATTERY_ASKED = "asked"
     }
 
     private var pendingPermissionResult: MethodChannel.Result? = null
@@ -38,14 +40,18 @@ class MainActivity : FlutterActivity() {
     // Lifecycle
     // ------------------------------------------------------------------
 
-    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+    override fun onCreate(savedInstanceState: Bundle?) {
         Log.d(TAG, "MainActivity.onCreate")
         super.onCreate(savedInstanceState)
+
+        // ✅ اطلب إعفاء البطارية تلقائياً مرة واحدة فقط
+        maybeAskBatteryOptimizationOnce()
     }
 
     override fun onStart() {
         Log.d(TAG, "MainActivity.onStart")
-        AppLifecycle.onForeground()
+        // ✅ ملاحظة: لا نستدعي AppLifecycle.onForeground() هنا —
+        //    ProcessLifecycleOwner في MyVpnApp هو المصدر الوحيد.
         super.onStart()
     }
 
@@ -73,7 +79,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onStop() {
         Log.d(TAG, "MainActivity.onStop")
-        AppLifecycle.onBackground()
+        // ✅ لا نستدعي AppLifecycle.onBackground() هنا — ProcessLifecycleOwner يتولى ذلك.
         super.onStop()
     }
 
@@ -106,8 +112,9 @@ class MainActivity : FlutterActivity() {
                         }
                         "kick" -> {
                             Log.d(TAG, "kick requested")
-                            MyVpnService.kick()
-                            result.success(null)
+                            val ok = MyVpnService.kick()
+                            Log.d(TAG, "kick → $ok")
+                            result.success(ok)   // ✅ Boolean حقيقي
                         }
                         "isConnected" -> {
                             val state = VpnStateBus.snapshot()["state"] as? String
@@ -182,8 +189,9 @@ class MainActivity : FlutterActivity() {
 
                         "scheduleJobWatchdog" -> {
                             Log.d(TAG, "scheduleJobWatchdog")
-                            (application as? MyVpnApp)?.ensureWatchdogScheduled()
-                            result.success(true)
+                            val ok = (application as? MyVpnApp)?.ensureWatchdogScheduled() ?: false
+                            Log.d(TAG, "scheduleJobWatchdog → $ok")
+                            result.success(ok)   // ✅ Boolean حقيقي
                         }
                         "cancelJobWatchdog" -> {
                             Log.d(TAG, "cancelJobWatchdog")
@@ -209,22 +217,9 @@ class MainActivity : FlutterActivity() {
                         }
 
                         "requestIgnoreBatteryOptimization" -> {
+                            // ✅ تفويض إلى handleBatteryOptimization (فيه fallback)
                             Log.d(TAG, "requestIgnoreBatteryOptimization")
-                            try {
-                                startActivity(
-                                    Intent(
-                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                        Uri.parse("package:$packageName")
-                                    )
-                                )
-                                result.success(true)
-                            } catch (e: Exception) {
-                                Log.e(TAG, "requestIgnoreBatteryOptimization failed", e)
-                                NotificationErrorLogger.log(
-                                    this, "requestIgnoreBatteryOptimization", e
-                                )
-                                result.success(false)
-                            }
+                            handleBatteryOptimization(result)
                         }
 
                         "setAutoStartUnified" -> {
@@ -239,7 +234,7 @@ class MainActivity : FlutterActivity() {
                         }
 
                         // ============================================================
-                        // ✅ NEW: قنوات السجلات
+                        // قنوات السجلات
                         // ============================================================
                         "getLogDirectory" -> {
                             val path = VpnLogger.getLogDirectoryPath()
@@ -542,6 +537,40 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /**
+     * ✅ طلب إعفاء البطارية مرة واحدة عند أول فتح.
+     */
+    private fun maybeAskBatteryOptimizationOnce() {
+        try {
+            if (isIgnoringBatteryOptimizations()) return
+
+            val prefs = getSharedPreferences(PREFS_BATTERY_OPT, MODE_PRIVATE)
+            if (prefs.getBoolean(KEY_BATTERY_ASKED, false)) return
+
+            prefs.edit().putBoolean(KEY_BATTERY_ASKED, true).apply()
+
+            // تأخير بسيط لترك Flutter يبدأ
+            Handler(Looper.getMainLooper()).postDelayed({
+                try {
+                    if (!isIgnoringBatteryOptimizations()) {
+                        Log.d(TAG, "maybeAskBatteryOptimizationOnce: launching intent")
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "maybeAskBatteryOptimizationOnce fallback failed", e)
+                    // لا نزعج المستخدم بـ fallback هنا — handleBatteryOptimization متاح عبر Flutter
+                }
+            }, 2500L)
+        } catch (e: Throwable) {
+            Log.w(TAG, "maybeAskBatteryOptimizationOnce failed", e)
+        }
+    }
+
     private fun handleOpenAppSettings(result: MethodChannel.Result) {
         try {
             startActivity(
@@ -626,17 +655,13 @@ class MainActivity : FlutterActivity() {
     }
 
     // ============================================================
-    // ✅ NEW: دوال السجلات
+    // دوال السجلات
     // ============================================================
 
-    /**
-     * قراءة ملف سجل بأمان — يمنع path traversal
-     */
     private fun readLogFileSafe(name: String): String? {
         return try {
             val dir = VpnLogger.getLogDirectory()
             val file = File(dir, name)
-            // حماية من path traversal
             if (!file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) {
                 Log.w(TAG, "readLogFileSafe: path traversal attempt blocked: $name")
                 return null
@@ -653,9 +678,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /**
-     * حذف ملف سجل واحد
-     */
     private fun deleteLogFileSafe(name: String): Boolean {
         return try {
             val dir = VpnLogger.getLogDirectory()
@@ -679,9 +701,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /**
-     * حذف كل ملفات السجلات (ما عدا ملف الجلسة الحالية)
-     */
     private fun deleteAllLogsSafe(): Int {
         return try {
             val dir = VpnLogger.getLogDirectory()
@@ -699,10 +718,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /**
-     * مشاركة ملفات السجلات عبر Share Intent
-     * @param names أسماء الملفات المطلوب مشاركتها (فارغة = الكل)
-     */
     private fun shareLogFiles(names: List<String>): Boolean {
         return try {
             val dir = VpnLogger.getLogDirectory()
@@ -721,7 +736,6 @@ class MainActivity : FlutterActivity() {
                 return false
             }
 
-            // نأخذ أول 20 ملفاً فقط (لتجنب حدود الـ Intent)
             val toShare = files.take(20)
 
             val uris = ArrayList<Uri>()
@@ -760,9 +774,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /**
-     * مشاركة أحدث ملف session فقط (الأكثر استخداماً)
-     */
     private fun shareLatestSession(): Boolean {
         return try {
             val dir = VpnLogger.getLogDirectory()
