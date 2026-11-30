@@ -32,14 +32,14 @@ class VpnController extends ChangeNotifier {
 
   DateTime? _outageStart;
   DateTime? _lastKickAt;
-  DateTime? _lastNetworkChangeAt;   // ✅ جديد
+  DateTime? _lastNetworkChangeAt;   // ✅ debounce لتغيّر الشبكة
   String? _lastNetworkKey;
 
   static const _minKickInterval = Duration(seconds: 90);
   static const _restartAfterOutage = Duration(seconds: 60);
   // ✅ زيادة من 10s إلى 30s — يتوافق مع VpnHealthMonitor في Kotlin
   static const _watchdogInterval = Duration(seconds: 30);
-  // ✅ جديد: debounce لتغيّر الشبكة
+  // ✅ debounce لتغيّر الشبكة (منع kick عند CAPS CHANGED المتكرر)
   static const _minNetworkChangeInterval = Duration(seconds: 30);
 
   // ── إعدادات ─────────────────────────────────────────────────
