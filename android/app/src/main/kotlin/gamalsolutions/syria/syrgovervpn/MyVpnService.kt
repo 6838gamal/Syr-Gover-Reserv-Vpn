@@ -221,6 +221,11 @@ class MyVpnService : VpnService() {
                 this, "onStartCommand/systemRestart", null,
                 "intent=null → START_STICKY or Always-On restart"
             )
+            // ✅ تأكد من الإشعار موجود فوراً
+            try {
+                startForegroundSafe(buildNotification("جارٍ إعادة الاتصال..."))
+            } catch (_: Throwable) {}
+
             attemptAutoReconnect()
             return START_STICKY
         }
@@ -239,7 +244,16 @@ class MyVpnService : VpnService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         Log.w(TAG, "onTaskRemoved — app swiped from recents")
         NotificationErrorLogger.log(this, "onTaskRemoved", null, "app removed from recents")
-        // ✅ لا نفعل شيئاً — الخدمة تبقى لأنها foreground و stopWithTask=false
+
+        // ✅ جدولة إعادة تشغيل احتياطية سريعة في حال قُتلت الخدمة
+        try {
+            ServiceRestartReceiver.scheduleAlarm(this, 1)   // دقيقة واحدة
+            Log.d(TAG, "onTaskRemoved: scheduled restart in 1min as safety net")
+        } catch (e: Throwable) {
+            Log.w(TAG, "onTaskRemoved scheduleAlarm failed", e)
+        }
+
+        // ✅ لا نفعل شيئاً آخر — الخدمة تبقى لأنها foreground و stopWithTask=false
         super.onTaskRemoved(rootIntent)
     }
 
@@ -254,7 +268,7 @@ class MyVpnService : VpnService() {
         lastArgs = null
         currentConfigName = null
         // ✅ هنا stopSelf صحيح لأن الصلاحية سُحبت والنظام سيتوقف
-        stopForegroundCompat()
+        stopForegroundCompat(removeNotification = true)
 
         // ✅ جدولة إعادة تشغيل بعد 60 دقيقة إذا كان auto_start مفعّلاً
         try {
@@ -290,27 +304,27 @@ class MyVpnService : VpnService() {
         appContext = null
         currentTunnelState = Tunnel.State.DOWN
         try { VpnStateBus.reset() } catch (_: Throwable) {}
-        stopForegroundCompat()
 
-        // ✅ جدولة إعادة تشغيل بعد 5 دقائق إذا كان auto_start مفعّلاً
-        //    ولدينا config محفوظ (أي: ليس إيقافاً يدوياً من المستخدم)
-        try {
-            val app = application as? MyVpnApp
-            val hasSavedConfig = try {
-                ConfigPersistence.loadLastConfig(this) != null
-            } catch (_: Throwable) { false }
+        // ✅ تحديد ما إذا كنا سنعيد التشغيل
+        val app = application as? MyVpnApp
+        val hasSavedConfig = try {
+            ConfigPersistence.loadLastConfig(this) != null
+        } catch (_: Throwable) { false }
+        val willRestart = app?.isAutoStartEnabled() == true && hasSavedConfig
 
-            if (app?.isAutoStartEnabled() == true && hasSavedConfig) {
-                ServiceRestartReceiver.scheduleAlarm(this, 5)
-                Log.d(TAG, "onDestroy: scheduled restart in 5min")
-            } else {
-                Log.d(
-                    TAG,
-                    "onDestroy: skip restart (autoStart=${app?.isAutoStartEnabled()}, hasConfig=$hasSavedConfig)"
-                )
+        if (willRestart) {
+            Log.d(TAG, "onDestroy: keeping notification (will restart in 1min)")
+            // ✅ DETACH: الإشعار يبقى ظاهراً
+            stopForegroundCompat(removeNotification = false)
+            // ✅ جدولة إعادة تشغيل سريعة (دقيقة واحدة بدل 5)
+            try {
+                ServiceRestartReceiver.scheduleAlarm(this, 1)
+            } catch (e: Throwable) {
+                Log.w(TAG, "onDestroy scheduleAlarm failed", e)
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "onDestroy scheduleAlarm failed", e)
+        } else {
+            Log.d(TAG, "onDestroy: removing notification (manual stop)")
+            stopForegroundCompat(removeNotification = true)
         }
 
         super.onDestroy()
@@ -396,7 +410,7 @@ class MyVpnService : VpnService() {
                 try { VpnStateBus.emit("disconnected", null) } catch (_: Throwable) {}
                 try { ConfigPersistence.clearLastConfig(this@MyVpnService) } catch (_: Throwable) {}
                 // ✅ هنا stopSelf صحيح لأن المستخدم طلب الإيقاف
-                stopForegroundCompat()
+                stopForegroundCompat(removeNotification = true)
                 stopSelf()
             }
         }
@@ -678,13 +692,23 @@ class MyVpnService : VpnService() {
         }
     }
 
-    private fun stopForegroundCompat() {
+    /**
+     * ✅ إزالة الإشعار من الخدمة الأمامية.
+     * @param removeNotification إذا true → يزيل الإشعار.
+     *                            إذا false → DETACH (يبقي الإشعار ظاهراً حتى تعود الخدمة).
+     */
+    private fun stopForegroundCompat(removeNotification: Boolean = true) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                val flag = if (removeNotification) {
+                    STOP_FOREGROUND_REMOVE
+                } else {
+                    STOP_FOREGROUND_DETACH
+                }
+                stopForeground(flag)
             } else {
                 @Suppress("DEPRECATION")
-                stopForeground(true)
+                stopForeground(removeNotification)
             }
         } catch (e: Throwable) {
             NotificationErrorLogger.log(this, "stopForegroundCompat", e)
