@@ -5,7 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../controllers/vpn_controller.dart';
-import '../models/link_health.dart'; 
+import '../models/link_health.dart';
+import '../services/background_bootstrap.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -18,6 +19,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _autostart = false;
   bool _isAndroid = false;
   bool _loadingAutostart = false;
+  bool _batteryIgnored = false;
+  bool _loadingBattery = false;
 
   @override
   void initState() {
@@ -25,9 +28,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _isAndroid = !kIsWeb && Platform.isAndroid;
     if (_isAndroid) {
       // context.read في initState غير آمن — نؤجل للـ post-frame
-      WidgetsBinding.instance.addPostFrameCallback((_) => _loadAutostart());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _loadAutostart();
+        _loadBatteryStatus();
+      });
     }
   }
+
+  // ============================================================
+  // تحميل الحالات
+  // ============================================================
 
   Future<void> _loadAutostart() async {
     if (!mounted) return;
@@ -42,6 +52,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted) setState(() => _loadingAutostart = false);
     }
   }
+
+  Future<void> _loadBatteryStatus() async {
+    if (!mounted) return;
+    setState(() => _loadingBattery = true);
+    try {
+      final v = await BackgroundBootstrap.isBatteryOptimizationIgnored();
+      if (mounted) setState(() => _batteryIgnored = v);
+    } catch (_) {
+      // تجاهل
+    } finally {
+      if (mounted) setState(() => _loadingBattery = false);
+    }
+  }
+
+  // ============================================================
+  // Actions
+  // ============================================================
 
   Future<void> _toggleAutostart(bool v) async {
     final ctrl = context.read<VpnController>();
@@ -70,11 +97,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _openBattery() async {
-    final ctrl = context.read<VpnController>();
     try {
-      await ctrl.bridge.requestBatteryOptimizationExemption();
+      await BackgroundBootstrap.requestIgnoreBatteryOptimization();
+      // أعد قراءة الحالة بعد العودة من الإعدادات
+      await Future.delayed(const Duration(milliseconds: 500));
+      await _loadBatteryStatus();
     } catch (_) {}
   }
+
+  /// ✅ جديد: فتح شاشة Autostart على Xiaomi/Huawei/Oppo/...
+  Future<void> _openAutostart() async {
+    try {
+      final ok = await BackgroundBootstrap.openAutoStartSettings();
+      if (!ok && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+                'لم أتمكن من فتح شاشة Autostart — افتحها يدوياً من إعدادات الجهاز'),
+          ),
+        );
+      }
+    } catch (_) {}
+  }
+
+  /// ✅ جديد: إعادة تشغيل الخدمة يدوياً
+  Future<void> _restartVpn() async {
+    final ctrl = context.read<VpnController>();
+    try {
+      // kick = إعادة اتصال (reconnect) عبر WireGuard
+      await ctrl.bridge.kick();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم إرسال طلب إعادة الاتصال')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('فشل إعادة الاتصال: $e'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  }
+
+  // ============================================================
+  // Build
+  // ============================================================
 
   @override
   Widget build(BuildContext context) {
@@ -106,6 +175,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           // ══════════════════════════════════════════════════════
           if (_isAndroid) ...[
             const Divider(),
+
+            // ── التشغيل التلقائي (auto_start) ────────────────
             SwitchListTile(
               title: const Text('التشغيل عند الإقلاع'),
               subtitle: const Text(
@@ -120,6 +191,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     )
                   : null,
             ),
+
+            // ── Always-On VPN ───────────────────────────────
             ListTile(
               leading: const Icon(Icons.security),
               title: const Text('Always-on VPN'),
@@ -128,13 +201,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
               trailing: const Icon(Icons.open_in_new),
               onTap: _openAlwaysOn,
             ),
+
+            // ── إعفاء البطارية ───────────────────────────────
             ListTile(
-              leading: const Icon(Icons.battery_saver),
+              leading: Icon(
+                _batteryIgnored
+                    ? Icons.battery_full
+                    : Icons.battery_alert,
+                color: _batteryIgnored ? Colors.green : Colors.orange,
+              ),
               title: const Text('إعفاء من تحسين البطارية'),
+              subtitle: Text(
+                _batteryIgnored
+                    ? 'ممنوح — VPN سيبقى شغالاً'
+                    : 'غير ممنوح — قد يقتل النظام VPN',
+                style: TextStyle(
+                  color: _batteryIgnored ? Colors.green : Colors.orange,
+                  fontSize: 12,
+                ),
+              ),
+              trailing: _loadingBattery
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.open_in_new),
+              onTap: _loadingBattery ? null : _openBattery,
+            ),
+
+            // ── Autostart (Xiaomi/Huawei/Oppo/Vivo) ──────────
+            ListTile(
+              leading: const Icon(Icons.auto_mode),
+              title: const Text('السماح بالتشغيل التلقائي'),
               subtitle: const Text(
-                  'ضروري على Xiaomi/Huawei/Samsung ليبقى VPN شغالاً'),
+                  'مطلوب على Xiaomi/Huawei/Oppo/Vivo ليبقى VPN شغالاً'),
               trailing: const Icon(Icons.open_in_new),
-              onTap: _openBattery,
+              onTap: _openAutostart,
+            ),
+
+            // ── إعادة تشغيل الخدمة يدوياً ─────────────────────
+            ListTile(
+              leading: const Icon(Icons.refresh),
+              title: const Text('إعادة تشغيل الخدمة'),
+              subtitle: const Text(
+                  'يرسل طلب إعادة اتصال للنفق دون إغلاقه'),
+              trailing: const Icon(Icons.replay),
+              onTap: _restartVpn,
             ),
 
             // ── خطوات التشغيل الدائم ──────────────────────────
@@ -154,7 +267,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Text('3. فعّل Always-on VPN لتطبيق My VPN'),
                       Text('4. فعّل "Block connections without VPN"'),
                       Text('5. فعّل إعفاء البطارية'),
-                      Text('6. أعد تشغيل الجوال للتأكد'),
+                      Text('6. فعّل "السماح بالتشغيل التلقائي" (على Xiaomi/Huawei)'),
+                      Text('7. أعد تشغيل الجوال للتأكد'),
                     ],
                   ),
                 ),
