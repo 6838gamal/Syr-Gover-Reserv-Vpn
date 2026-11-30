@@ -4,8 +4,14 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.core.app.NotificationCompat
 
+/**
+ * مساعد بناء إشعارات VPN.
+ * يُستخدم من أي مكان يحتاج إشعار VPN (حالياً MyVpnService يبني إشعاره بنفسه،
+ * لكن هذا الملف متاح لأي استخدام مستقبلي).
+ */
 object VpnNotificationHelper {
 
     const val CHANNEL_ID = "vpn_connection"
@@ -24,7 +30,7 @@ object VpnNotificationHelper {
 
         // زر إيقاف
         val stopIntent = Intent(context, MyVpnService::class.java).apply {
-            action = MyVpnService.ACTION_STOP   // ✅ الآن معرّف
+            action = MyVpnService.ACTION_STOP
         }
         val stopPi = PendingIntent.getService(
             context, 1, stopIntent,
@@ -41,7 +47,11 @@ object VpnNotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(pi)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPi)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Stop",
+                stopPi
+            )
             .build()
     }
 }
