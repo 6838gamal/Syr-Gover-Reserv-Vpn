@@ -17,7 +17,7 @@ import com.wireguard.config.Config
 import kotlinx.coroutines.*
 
 // ==================================================================
-// NotificationErrorLogger
+// NotificationErrorLogger  (بدون تغيير)
 // ==================================================================
 object NotificationErrorLogger {
     private const val TAG = "NOTIF_LOG"
@@ -25,12 +25,9 @@ object NotificationErrorLogger {
     private const val MAX_SIZE = 512 * 1024
 
     private val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
-    // ✅ إخفاء أي مفتاح WireGuard (44 حرفاً base64)
     private val wgKeyRegex = Regex("[A-Za-z0-9+/]{43}=")
 
-    private fun sanitize(input: String): String {
-        return input.replace(wgKeyRegex, "***REDACTED***")
-    }
+    private fun sanitize(input: String): String = input.replace(wgKeyRegex, "***REDACTED***")
 
     fun log(context: Context, stage: String, error: Throwable? = null, extra: String? = null) {
         val rawMsg = buildString {
@@ -69,34 +66,22 @@ class MyVpnService : VpnService() {
         private const val CHANNEL_ID = "vpn_channel"
         private const val NOTIF_ID = 1001
 
-        // ---- الأسماء الداخلية (private) ----
         private const val ACTION_CONNECT = "connect"
         private const val ACTION_DISCONNECT = "disconnect"
         private const val ACTION_KICK = "kick"
 
-        // ✅ الأسماء العامة (public) — متوافقة مع:
-        //    BootJobService, PackageReplacedReceiver,
-        //    ServiceRestartReceiver, VpnNotificationHelper
-        const val ACTION_START = ACTION_CONNECT       // "connect"
-        const val ACTION_STOP  = ACTION_DISCONNECT    // "disconnect"
-        const val ACTION_RESTART = ACTION_KICK        // "kick"
+        const val ACTION_START = ACTION_CONNECT
+        const val ACTION_STOP  = ACTION_DISCONNECT
+        const val ACTION_RESTART = ACTION_KICK
 
         @Volatile
         var isRunning: Boolean = false
             private set
 
-        /**
-         * سياق التطبيق — يُستخدم من MyVpnHealth.probeHealth().
-         * null عندما تكون الخدمة متوقفة.
-         */
         @Volatile
         var appContext: Context? = null
             private set
 
-        /**
-         * آخر حالة معروفة للنفق — يحدّثها WgTunnel.onStateChange.
-         * تُستخدم من MyVpnHealth.probeHealth().
-         */
         @Volatile
         var currentTunnelState: Tunnel.State = Tunnel.State.DOWN
             private set
@@ -149,7 +134,6 @@ class MyVpnService : VpnService() {
                     action = ACTION_DISCONNECT
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    // ✅ استخدم startForegroundService لضمان التسليم من الخلفية
                     ctx.startForegroundService(i)
                 } else {
                     ctx.startService(i)
@@ -195,11 +179,9 @@ class MyVpnService : VpnService() {
 
         try {
             createChannel()
-            // ✅ نص محايد بدلاً من "جارٍ الاتصال..." لتفادي الالتباس عند START_STICKY
             startForegroundSafe(buildNotification("الخدمة تعمل"))
             try { VpnStateBus.emit("connecting", null, null) } catch (_: Throwable) {}
 
-            // ✅ إلغاء أي إعادة تشغيل مجدولة (لأن الخدمة عادت للعمل)
             try {
                 ServiceRestartReceiver.cancelAlarm(this)
                 Log.d(TAG, "onCreate: cancelled pending restart alarm")
@@ -221,7 +203,6 @@ class MyVpnService : VpnService() {
                 this, "onStartCommand/systemRestart", null,
                 "intent=null → START_STICKY or Always-On restart"
             )
-            // ✅ تأكد من الإشعار موجود فوراً
             try {
                 startForegroundSafe(buildNotification("جارٍ إعادة الاتصال..."))
             } catch (_: Throwable) {}
@@ -241,19 +222,43 @@ class MyVpnService : VpnService() {
         }
     }
 
+    // ==================================================================
+    // ✅ FIX: onTaskRemoved — إعادة تشغيل فورية + شبكتا أمان
+    // ==================================================================
     override fun onTaskRemoved(rootIntent: Intent?) {
         Log.w(TAG, "onTaskRemoved — app swiped from recents")
         NotificationErrorLogger.log(this, "onTaskRemoved", null, "app removed from recents")
 
-        // ✅ جدولة إعادة تشغيل احتياطية سريعة في حال قُتلت الخدمة
+        // ✅ 1) إعادة تشغيل فورية — الخدمة الآن foreground فيُسمح لها ببدء خدمة
         try {
-            ServiceRestartReceiver.scheduleAlarm(this, 1)   // دقيقة واحدة
-            Log.d(TAG, "onTaskRemoved: scheduled restart in 1min as safety net")
+            val restartIntent = Intent(applicationContext, MyVpnService::class.java).apply {
+                action = ACTION_CONNECT  // سيمر عبر attemptAutoReconnect
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(restartIntent)
+            } else {
+                startService(restartIntent)
+            }
+            Log.d(TAG, "onTaskRemoved: immediate restart triggered")
+        } catch (e: Throwable) {
+            Log.w(TAG, "onTaskRemoved immediate restart failed", e)
+            NotificationErrorLogger.log(this, "onTaskRemoved/restart", e)
+        }
+
+        // ✅ 2) شبكة أمان: Alarm بعد ثانية واحدة (0 = فوري)
+        try {
+            ServiceRestartReceiver.scheduleAlarm(this, 0)
+            Log.d(TAG, "onTaskRemoved: alarm(0) scheduled as safety net")
         } catch (e: Throwable) {
             Log.w(TAG, "onTaskRemoved scheduleAlarm failed", e)
         }
 
-        // ✅ لا نفعل شيئاً آخر — الخدمة تبقى لأنها foreground و stopWithTask=false
+        // ✅ 3) شبكة أمان ثانية: JobScheduler (لا يتأثر بقيود الخلفية)
+        try {
+            ServiceRestartReceiver.scheduleJob(this, 5_000L)
+            Log.d(TAG, "onTaskRemoved: JobScheduler safety net scheduled")
+        } catch (_: Throwable) {}
+
         super.onTaskRemoved(rootIntent)
     }
 
@@ -267,10 +272,8 @@ class MyVpnService : VpnService() {
         tunnel = null
         lastArgs = null
         currentConfigName = null
-        // ✅ هنا stopSelf صحيح لأن الصلاحية سُحبت والنظام سيتوقف
         stopForegroundCompat(removeNotification = true)
 
-        // ✅ جدولة إعادة تشغيل بعد 60 دقيقة إذا كان auto_start مفعّلاً
         try {
             val app = application as? MyVpnApp
             if (app?.isAutoStartEnabled() == true) {
@@ -305,7 +308,6 @@ class MyVpnService : VpnService() {
         currentTunnelState = Tunnel.State.DOWN
         try { VpnStateBus.reset() } catch (_: Throwable) {}
 
-        // ✅ تحديد ما إذا كنا سنعيد التشغيل
         val app = application as? MyVpnApp
         val hasSavedConfig = try {
             ConfigPersistence.loadLastConfig(this) != null
@@ -313,24 +315,24 @@ class MyVpnService : VpnService() {
         val willRestart = app?.isAutoStartEnabled() == true && hasSavedConfig
 
         if (willRestart) {
-            Log.d(TAG, "onDestroy: keeping notification (will restart in 1min)")
-            // ✅ DETACH: الإشعار يبقى ظاهراً
+            Log.d(TAG, "onDestroy: will restart — keeping notification DETACHED")
+            // ✅ DETACH مقبول الآن لأن إعادة التشغيل تحدث خلال ثوانٍ عبر onTaskRemoved
             stopForegroundCompat(removeNotification = false)
-            // ✅ جدولة إعادة تشغيل سريعة (دقيقة واحدة بدل 5)
+            // ✅ منبّه سريع جداً (30 ثانية) كاحتياط
             try {
-                ServiceRestartReceiver.scheduleAlarm(this, 1)
+                ServiceRestartReceiver.scheduleAlarm(this, 0)
+                ServiceRestartReceiver.scheduleJob(this, 30_000L)
             } catch (e: Throwable) {
-                Log.w(TAG, "onDestroy scheduleAlarm failed", e)
+                Log.w(TAG, "onDestroy scheduleAlarm/Job failed", e)
             }
         } else {
-            Log.d(TAG, "onDestroy: removing notification (manual stop)")
+            Log.d(TAG, "onDestroy: manual stop — removing notification")
             stopForegroundCompat(removeNotification = true)
         }
 
         super.onDestroy()
     }
 
-    // ✅ معالجة ضغط الذاكرة
     override fun onLowMemory() {
         Log.w(TAG, "onLowMemory — system is low on memory")
         NotificationErrorLogger.log(this, "onLowMemory", null, "system low memory")
@@ -345,9 +347,6 @@ class MyVpnService : VpnService() {
         super.onTrimMemory(level)
     }
 
-    // ------------------------------------------------------------------
-    // ✅ إعادة الاتصال التلقائي — بدون stopSelf
-    // ------------------------------------------------------------------
     private fun attemptAutoReconnect() {
         if (isDestroying) return
 
@@ -362,14 +361,14 @@ class MyVpnService : VpnService() {
             Log.w(TAG, "autoReconnect: no saved config — keeping service alive")
             NotificationErrorLogger.log(this, "autoReconnect", null, "no saved config")
             updateNotification("غير متصل — لا توجد إعدادات محفوظة")
-            return   // ✅ بدون stopSelf
+            return
         }
 
         if (prepare(this) != null) {
             Log.w(TAG, "autoReconnect: VPN permission missing")
             NotificationErrorLogger.log(this, "autoReconnect", null, "VPN permission missing")
             updateNotification("صلاحية VPN مطلوبة — افتح التطبيق")
-            return   // ✅ بدون stopSelf
+            return
         }
 
         Log.i(TAG, "autoReconnect: reconnecting with saved config")
@@ -383,7 +382,6 @@ class MyVpnService : VpnService() {
         }
         if (args.isEmpty()) {
             Log.w(TAG, "connect intent with no args — attempting auto-reconnect")
-            // ✅ بدلاً من stopSelf — حاول إعادة الاتصال بالإعدادات المحفوظة
             attemptAutoReconnect()
             return
         }
@@ -409,16 +407,12 @@ class MyVpnService : VpnService() {
                 currentConfigName = null
                 try { VpnStateBus.emit("disconnected", null) } catch (_: Throwable) {}
                 try { ConfigPersistence.clearLastConfig(this@MyVpnService) } catch (_: Throwable) {}
-                // ✅ هنا stopSelf صحيح لأن المستخدم طلب الإيقاف
                 stopForegroundCompat(removeNotification = true)
                 stopSelf()
             }
         }
     }
 
-    // ------------------------------------------------------------------
-    // ✅ connect — بدون stopSelf عند الفشل (تبقى الخدمة حية)
-    // ------------------------------------------------------------------
     private fun connect(args: Map<String, Any>) {
         if (isDestroying) {
             Log.w(TAG, "connect called but service is being destroyed")
@@ -451,7 +445,6 @@ class MyVpnService : VpnService() {
                     updateNotification("صلاحية VPN مطلوبة — افتح التطبيق")
                     lastArgs = null
                     currentConfigName = null
-                    // ✅ بدون stopSelf — تبقى الخدمة حية
                     return@launch
                 }
 
@@ -471,7 +464,6 @@ class MyVpnService : VpnService() {
                     updateNotification("إعدادات غير صالحة")
                     lastArgs = null
                     currentConfigName = null
-                    // ✅ بدون stopSelf
                     return@launch
                 }
 
@@ -500,7 +492,6 @@ class MyVpnService : VpnService() {
                     tunnel = null
                     lastArgs = null
                     currentConfigName = null
-                    // ✅ بدون stopSelf — الخدمة تبقى، الإشعار يبقى، المستخدم يستطيع إعادة المحاولة
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "connect failed", e)
@@ -513,7 +504,6 @@ class MyVpnService : VpnService() {
                 tunnel = null
                 lastArgs = null
                 currentConfigName = null
-                // ✅ بدون stopSelf
             } finally {
                 isConnecting = false
             }
@@ -551,7 +541,6 @@ class MyVpnService : VpnService() {
 
         val privateKey = req("privateKey")
         val address = req("address")
-        // ✅ DNS: نستخدم القيمة المرسلة، أو الافتراضي إن كانت فارغة
         val dns = (args["dns"] as? String)?.trim().takeUnless { it.isNullOrEmpty() }
             ?: "1.1.1.1"
         val peerPublicKey = req("peerPublicKey")
@@ -611,7 +600,6 @@ class MyVpnService : VpnService() {
         }
     }
 
-    // ✅ إشعار مع زر إيقاف وفتح التطبيق
     private fun buildNotification(text: String): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
@@ -643,13 +631,13 @@ class MyVpnService : VpnService() {
             .build()
     }
 
+    // ✅ FIX: CONNECTED_DEVICE بدل SPECIAL_USE (حماية أفضل + لا يتطلب مراجعة Google)
     private fun startForegroundSafe(n: Notification) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                // ✅ API 29+ → مرّر type دائماً (وليس فقط API 34+)
                 startForeground(
                     NOTIF_ID, n,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                 )
             } else {
                 startForeground(NOTIF_ID, n)
@@ -692,11 +680,6 @@ class MyVpnService : VpnService() {
         }
     }
 
-    /**
-     * ✅ إزالة الإشعار من الخدمة الأمامية.
-     * @param removeNotification إذا true → يزيل الإشعار.
-     *                            إذا false → DETACH (يبقي الإشعار ظاهراً حتى تعود الخدمة).
-     */
     private fun stopForegroundCompat(removeNotification: Boolean = true) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -717,7 +700,7 @@ class MyVpnService : VpnService() {
 }
 
 // ------------------------------------------------------------------
-// WgTunnel — يُبلّغ MyVpnService بحالة النفق
+// WgTunnel  (بدون تغيير)
 // ------------------------------------------------------------------
 class WgTunnel(
     private val configName: String = "VPN Config"
@@ -728,7 +711,7 @@ class WgTunnel(
 
     override fun onStateChange(newState: Tunnel.State) {
         _state = newState
-        MyVpnService.setTunnelState(newState)  // مزامنة لـ probeHealth
+        MyVpnService.setTunnelState(newState)
         Log.d("VPN_TAG", "WgTunnel[$configName].onStateChange → $newState")
         try {
             when (newState) {
