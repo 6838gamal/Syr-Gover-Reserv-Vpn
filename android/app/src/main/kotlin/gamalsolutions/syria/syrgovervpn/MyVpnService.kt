@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -81,6 +82,12 @@ class MyVpnService : VpnService() {
         private const val MAX_AUTO_RECONNECT = 3
 
         private const val KICK_MIN_INTERVAL_MS = 2_000L
+
+        // ✅ WakeLock: 10 دقائق، يُجدَّد تلقائياً عند كل probe
+        private const val WAKELOCK_TIMEOUT_MS = 10 * 60 * 1000L
+
+        // ✅ Safety net: جدولة JobScheduler كل 5 دقائق
+        private const val SAFETY_NET_INTERVAL_MS = 5 * 60 * 1000L
 
         @Volatile
         var isRunning: Boolean = false
@@ -256,6 +263,12 @@ class MyVpnService : VpnService() {
     private var currentConfigName: String? = null
     private var lastNotifText: String? = null
 
+    // ✅ WakeLock — يمنع النوم العميق
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    // ✅ Job لتجديد WakeLock + جدولة SafetyNet
+    private var safetyNetJob: Job? = null
+
     @Volatile private var isConnecting = false
     @Volatile private var isDestroying = false
     @Volatile private var isManualStop = false
@@ -273,6 +286,15 @@ class MyVpnService : VpnService() {
         isRunning = true
         appContext = applicationContext
 
+        // ✅ 1. WakeLock — يمنع النوم العميق
+        acquireWakeLock()
+
+        // ✅ 2. JobScheduler SafetyNet — حتى لو قُتل التطبيق بدون onTaskRemoved
+        scheduleSafetyNetJob()
+
+        // ✅ 3. بدء التجديد الدوري لـ WakeLock
+        startWakeLockRefreshJob()
+
         try {
             createChannel()
             startForegroundSafe(buildNotification("الخدمة تعمل"))
@@ -289,6 +311,73 @@ class MyVpnService : VpnService() {
         } catch (e: Throwable) {
             NotificationErrorLogger.log(this, "onCreate/startForeground", e)
             try { VpnStateBus.emit("error", "فشل بدء الإشعار: ${e.message}") } catch (_: Throwable) {}
+        }
+    }
+
+    /**
+     * ✅ الحصول على WakeLock — يمنع النوم العميق
+     */
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "MyVpnService::VpnWakeLock"
+            )
+            wakeLock?.acquire(WAKELOCK_TIMEOUT_MS)
+            Log.d(TAG, "acquireWakeLock: acquired for ${WAKELOCK_TIMEOUT_MS}ms")
+            VpnLogger.log(TAG, "acquireWakeLock: acquired")
+        } catch (e: Throwable) {
+            Log.w(TAG, "acquireWakeLock failed", e)
+            VpnLogger.error(TAG, "acquireWakeLock failed", e)
+        }
+    }
+
+    /**
+     * ✅ إطلاق WakeLock
+     */
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+                Log.d(TAG, "releaseWakeLock: released")
+            }
+            wakeLock = null
+        } catch (e: Throwable) {
+            Log.w(TAG, "releaseWakeLock failed", e)
+        }
+    }
+
+    /**
+     * ✅ جدولة JobScheduler احتياطي — يعيد تشغيل VPN إذا قُتل
+     */
+    private fun scheduleSafetyNetJob() {
+        try {
+            ServiceRestartReceiver.scheduleJob(this, SAFETY_NET_INTERVAL_MS)
+            Log.d(TAG, "scheduleSafetyNetJob: scheduled in ${SAFETY_NET_INTERVAL_MS}ms")
+            VpnLogger.log(TAG, "scheduleSafetyNetJob: scheduled")
+        } catch (e: Throwable) {
+            Log.w(TAG, "scheduleSafetyNetJob failed", e)
+            VpnLogger.error(TAG, "scheduleSafetyNetJob failed", e)
+        }
+    }
+
+    /**
+     * ✅ تجديد WakeLock دورياً — كل 9 دقائق (قبل انتهاء 10 دقائق)
+     */
+    private fun startWakeLockRefreshJob() {
+        safetyNetJob?.cancel()
+        safetyNetJob = scope.launch {
+            while (isActive) {
+                delay(9 * 60 * 1000L) // 9 دقائق
+                if (isRunning && !isDestroying) {
+                    Log.d(TAG, "wakeLock refresh tick")
+                    acquireWakeLock()
+                    // ✅ جدولة safety net مرة أخرى
+                    scheduleSafetyNetJob()
+                }
+            }
         }
     }
 
@@ -383,6 +472,7 @@ class MyVpnService : VpnService() {
         currentConfigName = null
         currentTunnelState = Tunnel.State.DOWN
         tunnelUpTimeMs = 0L
+        releaseWakeLock()
         stopForegroundCompat(removeNotification = true)
 
         try {
@@ -414,6 +504,9 @@ class MyVpnService : VpnService() {
             NotificationErrorLogger.log(this, "onDestroy/setStateDown", e)
         }
 
+        safetyNetJob?.cancel()
+        safetyNetJob = null
+        releaseWakeLock()
         scope.cancel()
         backend = null
         tunnel = null
@@ -440,7 +533,6 @@ class MyVpnService : VpnService() {
             }
             willRestart -> {
                 // ✅ لا تستدعِ stopForegroundCompat — اترك الإشعار DETACHED
-                //    النظام سيعيد تشغيل الخدمة عبر START_STICKY
                 Log.d(TAG, "onDestroy: will restart — keeping notification DETACHED, no stopForeground")
                 VpnLogger.log(TAG, "onDestroy: will restart — keeping notification DETACHED")
                 // ✅ لا stopForegroundCompat هنا!
