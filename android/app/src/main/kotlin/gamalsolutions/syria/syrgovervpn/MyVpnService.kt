@@ -83,7 +83,7 @@ class MyVpnService : VpnService() {
 
         private const val KICK_MIN_INTERVAL_MS = 2_000L
 
-        // ✅ WakeLock: 10 دقائق، يُجدَّد تلقائياً عند كل probe
+        // ✅ WakeLock: 10 دقائق، يُجدَّد تلقائياً
         private const val WAKELOCK_TIMEOUT_MS = 10 * 60 * 1000L
 
         // ✅ Safety net: جدولة JobScheduler كل 5 دقائق
@@ -263,10 +263,7 @@ class MyVpnService : VpnService() {
     private var currentConfigName: String? = null
     private var lastNotifText: String? = null
 
-    // ✅ WakeLock — يمنع النوم العميق
     private var wakeLock: PowerManager.WakeLock? = null
-
-    // ✅ Job لتجديد WakeLock + جدولة SafetyNet
     private var safetyNetJob: Job? = null
 
     @Volatile private var isConnecting = false
@@ -286,13 +283,8 @@ class MyVpnService : VpnService() {
         isRunning = true
         appContext = applicationContext
 
-        // ✅ 1. WakeLock — يمنع النوم العميق
         acquireWakeLock()
-
-        // ✅ 2. JobScheduler SafetyNet — حتى لو قُتل التطبيق بدون onTaskRemoved
         scheduleSafetyNetJob()
-
-        // ✅ 3. بدء التجديد الدوري لـ WakeLock
         startWakeLockRefreshJob()
 
         try {
@@ -314,9 +306,6 @@ class MyVpnService : VpnService() {
         }
     }
 
-    /**
-     * ✅ الحصول على WakeLock — يمنع النوم العميق
-     */
     private fun acquireWakeLock() {
         try {
             if (wakeLock?.isHeld == true) return
@@ -334,9 +323,6 @@ class MyVpnService : VpnService() {
         }
     }
 
-    /**
-     * ✅ إطلاق WakeLock
-     */
     private fun releaseWakeLock() {
         try {
             if (wakeLock?.isHeld == true) {
@@ -349,9 +335,6 @@ class MyVpnService : VpnService() {
         }
     }
 
-    /**
-     * ✅ جدولة JobScheduler احتياطي — يعيد تشغيل VPN إذا قُتل
-     */
     private fun scheduleSafetyNetJob() {
         try {
             ServiceRestartReceiver.scheduleJob(this, SAFETY_NET_INTERVAL_MS)
@@ -363,18 +346,14 @@ class MyVpnService : VpnService() {
         }
     }
 
-    /**
-     * ✅ تجديد WakeLock دورياً — كل 9 دقائق (قبل انتهاء 10 دقائق)
-     */
     private fun startWakeLockRefreshJob() {
         safetyNetJob?.cancel()
         safetyNetJob = scope.launch {
             while (isActive) {
-                delay(9 * 60 * 1000L) // 9 دقائق
+                delay(9 * 60 * 1000L)
                 if (isRunning && !isDestroying) {
                     Log.d(TAG, "wakeLock refresh tick")
                     acquireWakeLock()
-                    // ✅ جدولة safety net مرة أخرى
                     scheduleSafetyNetJob()
                 }
             }
@@ -532,11 +511,10 @@ class MyVpnService : VpnService() {
                 stopForegroundCompat(removeNotification = true)
             }
             willRestart -> {
-                // ✅ لا تستدعِ stopForegroundCompat — اترك الإشعار DETACHED
                 Log.d(TAG, "onDestroy: will restart — keeping notification DETACHED, no stopForeground")
                 VpnLogger.log(TAG, "onDestroy: will restart — keeping notification DETACHED")
                 // ✅ لا stopForegroundCompat هنا!
-                
+
                 try {
                     ServiceRestartReceiver.scheduleAlarm(this, 0)
                     ServiceRestartReceiver.scheduleJob(this, 30_000L)
@@ -556,19 +534,80 @@ class MyVpnService : VpnService() {
         super.onDestroy()
     }
 
+    /**
+     * ✅ onLowMemory — النظام يعاني من نقص شديد في الذاكرة
+     *    نعيد تأكيد WakeLock + SafetyNet + Foreground
+     */
     override fun onLowMemory() {
-        Log.w(TAG, "onLowMemory — system is low on memory")
+        Log.w(TAG, "onLowMemory — system is very low on memory")
         VpnLogger.log(TAG, "onLowMemory")
-        NotificationErrorLogger.log(this, "onLowMemory", null, "system low memory")
+        NotificationErrorLogger.log(this, "onLowMemory", null, "system very low")
+
+        // ✅ أعد تأكيد WakeLock
+        acquireWakeLock()
+
+        // ✅ أعد جدولة SafetyNet
+        scheduleSafetyNetJob()
+
+        // ✅ أعد تأكيد foreground
+        try {
+            startForegroundSafe(
+                buildNotification(
+                    if (currentTunnelState == Tunnel.State.UP) "متصل" else "الخدمة تعمل"
+                )
+            )
+        } catch (_: Throwable) {}
+
         super.onLowMemory()
     }
 
+    /**
+     * ✅ onTrimMemory — النظام يضغط الذاكرة
+     *    level=15 (CRITICAL) — الأخطر: نحرر الذاكرة غير الضرورية ونعيد تأكيد البقاء
+     */
     override fun onTrimMemory(level: Int) {
         Log.w(TAG, "onTrimMemory level=$level")
-        if (level >= TRIM_MEMORY_RUNNING_CRITICAL) {
-            VpnLogger.log(TAG, "onTrimMemory CRITICAL level=$level")
-            NotificationErrorLogger.log(this, "onTrimMemory", null, "critical level=$level")
+        VpnLogger.log(TAG, "onTrimMemory level=$level")
+
+        when {
+            level >= TRIM_MEMORY_RUNNING_CRITICAL -> {
+                VpnLogger.log(TAG, "onTrimMemory CRITICAL level=$level — freeing memory")
+                NotificationErrorLogger.log(this, "onTrimMemory", null, "critical level=$level")
+
+                // ✅ 1. حرر GoBackend إذا لم يكن النفق UP (لا معنى لإبقائه)
+                if (currentTunnelState != Tunnel.State.UP) {
+                    try {
+                        backend = null
+                        Log.d(TAG, "onTrimMemory: released backend (tunnel not UP)")
+                    } catch (_: Throwable) {}
+                }
+
+                // ✅ 2. أعد تأكيد WakeLock
+                acquireWakeLock()
+
+                // ✅ 3. أعد جدولة SafetyNet
+                scheduleSafetyNetJob()
+
+                // ✅ 4. أعد تأكيد foreground
+                try {
+                    startForegroundSafe(
+                        buildNotification(
+                            if (currentTunnelState == Tunnel.State.UP) "متصل"
+                            else "الخدمة تعمل"
+                        )
+                    )
+                } catch (_: Throwable) {}
+            }
+            level >= TRIM_MEMORY_RUNNING_LOW -> {
+                VpnLogger.log(TAG, "onTrimMemory LOW level=$level")
+                acquireWakeLock()
+            }
+            level >= TRIM_MEMORY_UI_HIDDEN -> {
+                // ✅ UI مخفي — لا شيء (الخدمة foreground)
+                Log.d(TAG, "onTrimMemory UI_HIDDEN level=$level")
+            }
         }
+
         super.onTrimMemory(level)
     }
 
