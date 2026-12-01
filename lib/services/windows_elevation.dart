@@ -9,8 +9,10 @@ import 'package:flutter/foundation.dart' show debugPrint;
 /// 2. رفع الصلاحيات عبر PowerShell مع تمرير `--elevated`.
 /// 3. فحص بديل عبر cmd + PowerShell مع PID + انتظار ذكي.
 /// 4. انتظار ذكي لبدء العملية الجديدة (بدون تعليق).
+/// 5. لا نخرج من العملية الأصلية إلا بعد التأكد من أن العملية الجديدة حيّة.
 class WindowsElevation {
-  /// الوسيط الذي يُمرَّر للعملية المرفوعة حتى يتخطى C++ فحص الـ Mutex.
+  /// الوسيط الذي يُمرَّر للعملية المرفوعة حتى يتخطى C++ فحص الـ Mutex
+  /// ويتخطى main() فحص isAdmin مجدداً.
   static const String _elevatedFlag = '--elevated';
 
   // ══════════════════════════════════════════════════════════════════
@@ -65,9 +67,10 @@ class WindowsElevation {
   // ══════════════════════════════════════════════════════════════════
 
   /// يطلب رفع الصلاحيات ويعيد تشغيل التطبيق مع `--elevated`،
-  /// ثم يخرج من العملية الحالية.
+  /// ثم يخرج من العملية الحالية **فقط إذا تأكد أن العملية الجديدة بدأت**.
   ///
   /// يعيد `false` إذا فشل الطلب (المستخدم رفض UAC أو فشل كل الأساليب).
+  /// في هذه الحالة **لا نخرج** — يُترك للمتصل عرض شاشة الخطأ.
   static Future<bool> requestElevationAndExit() async {
     if (!Platform.isWindows) return true;
 
@@ -87,6 +90,7 @@ class WindowsElevation {
     // المحاولة 2: cmd + PowerShell (احتياطي)
     if (await _tryCmdPowerShell(exePath)) return true;
 
+    debugPrint('[elevation] all elevation attempts failed');
     return false;
   }
 
@@ -98,6 +102,7 @@ class WindowsElevation {
     try {
       // escape علامات الاقتباس المفردة لـ PowerShell
       final escaped = exePath.replaceAll("'", "''");
+      final workDir = _parentDir(escaped);
 
       final r = await Process.run(
         'powershell.exe',
@@ -109,19 +114,33 @@ class WindowsElevation {
           '-Command',
           "Start-Process -FilePath '$escaped' "
               "-ArgumentList '$_elevatedFlag' "
+              "-WorkingDirectory '$workDir' "
               "-Verb RunAs -PassThru | Select-Object -ExpandProperty Id",
         ],
         runInShell: false,
       ).timeout(const Duration(seconds: 30));
 
-      if (r.exitCode != 0) return false;
+      if (r.exitCode != 0) {
+        debugPrint('[elevation] PS exitCode=${r.exitCode} '
+            'stderr=${r.stderr}');
+        return false;
+      }
 
       final pidStr = (r.stdout as String).trim();
+      debugPrint('[elevation] PS launched pid=$pidStr');
       final pid = int.tryParse(pidStr);
       if (pid == null || pid <= 0) return false;
 
-      await _waitForNewProcessStart(pid);
-      exit(0);
+      final alive = await _waitForNewProcessStart(pid);
+      if (alive) {
+        // ✅ تأكدنا أن العملية الجديدة حيّة → اخرج
+        exit(0);
+        return true;
+      }
+
+      // لم نتأكد — لكن قد تكون بدأت. لا نخرج، نجرّب الاحتياطي.
+      debugPrint('[elevation] PS pid=$pid not confirmed alive — fallback');
+      return false;
     } catch (e) {
       debugPrint('[elevation] _tryPowerShell failed: $e');
       return false;
@@ -135,12 +154,14 @@ class WindowsElevation {
   static Future<bool> _tryCmdPowerShell(String exePath) async {
     try {
       final escaped = exePath.replaceAll('"', '""');
+      final workDir = _parentDir(escaped);
 
       // نطلب من PowerShell إرجاع PID العملية الجديدة
       final cmd =
           'powershell -NoProfile -ExecutionPolicy Bypass -Command '
           '"Start-Process -FilePath \\"$escaped\\" '
           '-ArgumentList $_elevatedFlag '
+          '-WorkingDirectory \\"$workDir\\" '
           '-Verb RunAs -PassThru | Select-Object -ExpandProperty Id"';
 
       final r = await Process.run(
@@ -149,14 +170,25 @@ class WindowsElevation {
         runInShell: false,
       ).timeout(const Duration(seconds: 30));
 
-      if (r.exitCode != 0) return false;
+      if (r.exitCode != 0) {
+        debugPrint('[elevation] cmd exitCode=${r.exitCode} '
+            'stderr=${r.stderr}');
+        return false;
+      }
 
       final pidStr = (r.stdout as String).trim();
+      debugPrint('[elevation] cmd launched pid=$pidStr');
       final pid = int.tryParse(pidStr);
       if (pid == null || pid <= 0) return false;
 
-      await _waitForNewProcessStart(pid);
-      exit(0);
+      final alive = await _waitForNewProcessStart(pid);
+      if (alive) {
+        exit(0);
+        return true;
+      }
+
+      debugPrint('[elevation] cmd pid=$pid not confirmed alive');
+      return false;
     } catch (e) {
       debugPrint('[elevation] _tryCmdPowerShell failed: $e');
       return false;
@@ -167,9 +199,11 @@ class WindowsElevation {
   // انتظار ذكي — يتحقق من العمود الثاني (PID) بدقة
   // ══════════════════════════════════════════════════════════════════
 
-  static Future<void> _waitForNewProcessStart(int pid) async {
-    const maxWait = Duration(seconds: 2);
-    const checkInterval = Duration(milliseconds: 200);
+  /// يعيد `true` إذا تأكدنا أن PID حيّ، `false` إذا انتهت المهلة.
+  /// **لا يخرج من العملية.**
+  static Future<bool> _waitForNewProcessStart(int pid) async {
+    const maxWait = Duration(seconds: 3);
+    const checkInterval = Duration(milliseconds: 150);
     final deadline = DateTime.now().add(maxWait);
 
     while (DateTime.now().isBefore(deadline)) {
@@ -187,8 +221,23 @@ class WindowsElevation {
             // نتحقق أن العمود الثاني == pid (وليس مجرد contains)
             final fields = out.split(RegExp(r'\s+'));
             if (fields.length >= 2 && fields[1] == '$pid') {
+              // مهلة صغيرة إضافية للتأكد من أن العملية لم تمت فوراً
               await Future.delayed(const Duration(milliseconds: 300));
-              return;
+              // تحقق ثانٍ
+              try {
+                final r2 = await Process.run(
+                  'tasklist',
+                  ['/FI', 'PID eq $pid', '/NH'],
+                  runInShell: false,
+                ).timeout(const Duration(seconds: 2));
+                if (r2.exitCode == 0) {
+                  final out2 = (r2.stdout as String).trim();
+                  if (out2.isNotEmpty &&
+                      !out2.toLowerCase().contains('no tasks')) {
+                    return true;
+                  }
+                }
+              } catch (_) {}
             }
           }
         }
@@ -197,7 +246,16 @@ class WindowsElevation {
       await Future.delayed(checkInterval);
     }
 
-    // إذا انتهت المهلة، اخرج على أي حال (PID كان صالحاً)
-    await Future.delayed(const Duration(milliseconds: 500));
+    return false;
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // مساعد: مجلد الأب لمسار
+  // ══════════════════════════════════════════════════════════════════
+
+  static String _parentDir(String path) {
+    final idx = path.lastIndexOf('\\');
+    if (idx <= 0) return path;
+    return path.substring(0, idx);
   }
 }
