@@ -28,17 +28,26 @@ final _desktop = DesktopManager();
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // ✅ 1. تهيئة العمل في الخلفية على Android
+  debugPrint('[main] >>> START args=$args');
+  if (!kIsWeb) {
+    debugPrint('[main] resolvedExecutable=${Platform.resolvedExecutable}');
+  }
+
+  // ✅ 1. تهيئة العمل في الخلفية على Android فقط
   //    (صلاحيات + JobScheduler + auto_start + إلغاء إعادة تشغيل معلقة)
-  //    لا تفعل شيئاً على Windows/Linux/macOS/Web.
-  //    محمية بـ try/catch حتى لا تُسقط التطبيق إن فشلت.
-  try {
-    await BackgroundBootstrap.initialize()
-        .timeout(const Duration(seconds: 10));
-    debugPrint('[main] BackgroundBootstrap initialized');
-  } catch (e, st) {
-    debugPrint('[main] BackgroundBootstrap.initialize failed: $e\n$st');
-    // لا نُسقط التطبيق — نكمل بدونه
+  //    محمية بـ try/catch + timeout حتى لا تُسقط التطبيق إن فشلت.
+  //    ⚠️ لا تُستدعى على Windows/Linux/macOS/Web.
+  if (!kIsWeb && Platform.isAndroid) {
+    debugPrint('[main] >>> before BackgroundBootstrap');
+    try {
+      await BackgroundBootstrap.initialize()
+          .timeout(const Duration(seconds: 10));
+      debugPrint('[main] BackgroundBootstrap initialized');
+    } catch (e, st) {
+      debugPrint('[main] BackgroundBootstrap.initialize failed: $e\n$st');
+      // لا نُسقط التطبيق — نكمل بدونه
+    }
+    debugPrint('[main] >>> after BackgroundBootstrap');
   }
 
   // ✅ 2. على Android — تحقق من إعفاء البطارية واطلبه إذا لزم
@@ -60,6 +69,10 @@ void main(List<String> args) async {
   final isDesktop = !kIsWeb &&
       (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
+  debugPrint('[main] >>> isDesktop=$isDesktop '
+      'tun=${args.contains("--tun")} '
+      'elevated=${args.contains("--elevated")}');
+
   // ── 1. وضع Tunnel: لا UI، لا Tray ───────────────────────────────────────
   if (isDesktop && args.contains('--tun')) {
     await _runTunnelMode();
@@ -67,25 +80,42 @@ void main(List<String> args) async {
   }
 
   // ── 2. Windows: elevation قبل أي شيء آخر ────────────────────────────────
-  if (!kIsWeb && Platform.isWindows) {
-    final admin = await WindowsElevation.isAdmin();
+  //    ⚠️ تخطَّ الفحص تماماً إذا كنا العملية المرفوعة (--elevated) لتجنب
+  //    حلقة elevation لا نهائية.
+  if (!kIsWeb && Platform.isWindows && !args.contains('--elevated')) {
+    debugPrint('[main] >>> before elevation check');
+    bool admin = false;
+    try {
+      admin = await WindowsElevation.isAdmin()
+          .timeout(const Duration(seconds: 8));
+    } catch (e) {
+      debugPrint('[main] isAdmin check failed: $e — assuming false');
+    }
+    debugPrint('[main] >>> after elevation check, admin=$admin');
+
     if (!admin) {
       final elevated = await WindowsElevation.requestElevationAndExit();
       if (!elevated) {
+        debugPrint('[main] elevation request failed — showing error UI');
         runApp(const _ElevationRequiredApp());
         return;
       }
       // العملية الأصلية خرجت داخل requestElevationAndExit عبر exit(0)
       return;
     }
+  } else if (!kIsWeb && Platform.isWindows) {
+    debugPrint('[main] running as elevated process — skipping admin check');
   }
 
   // ── 3. إنشاء الجسر ──────────────────────────────────────────────────────
+  debugPrint('[main] >>> before createVpnBridge');
   final VpnBridge bridge = createVpnBridge();
-
+  debugPrint('[main] >>> before bridge.init');
   try {
-    await bridge.init();
+    await bridge.init().timeout(const Duration(seconds: 15));
+    debugPrint('[main] >>> after bridge.init');
   } catch (e, st) {
+    debugPrint('[main] bridge.init failed: $e\n$st');
     runApp(_BootstrapErrorApp(
       message: e.toString(),
       stack: st.toString(),
@@ -95,51 +125,54 @@ void main(List<String> args) async {
 
   // ── 4. VpnController ────────────────────────────────────────────────────
   _controller = VpnController(bridge);
+  debugPrint('[main] >>> controller ready');
 
   // ── 5. سطح المكتب: غلاف MethodChannel (C++ يدير النافذة/الشريط) ─────────
+  //    ⚠️ لا ننتظر initialize قبل runApp — قد يحجب النافذة.
   if (isDesktop) {
-    try {
-      await _desktop.initialize(
-        onQuit: () async {
-          debugPrint('[main] onQuit → disconnecting VPN');
-          try {
+    debugPrint('[main] >>> desktop.initialize (fire-and-forget)');
+    _desktop.initialize(
+      onQuit: () async {
+        debugPrint('[main] onQuit → disconnecting VPN');
+        try {
+          await _controller.disconnect();
+        } catch (e) {
+          debugPrint('[main] disconnect on quit failed: $e');
+        }
+        try {
+          await _desktop.dispose();
+        } catch (e) {
+          debugPrint('[main] desktop dispose on quit failed: $e');
+        }
+        // لا exit هنا — C++ يتولى الإنهاء
+      },
+      onShow: () {
+        debugPrint('[main] window shown from tray');
+      },
+      onToggleVpn: () async {
+        debugPrint('[main] toggle VPN from tray');
+        try {
+          if (_controller.state.status == VpnStatus.connected) {
             await _controller.disconnect();
-          } catch (e) {
-            debugPrint('[main] disconnect on quit failed: $e');
+          } else {
+            await _controller.connectLastConfig();
           }
-          try {
-            await _desktop.dispose();
-          } catch (e) {
-            debugPrint('[main] desktop dispose on quit failed: $e');
-          }
-          // لا exit هنا — C++ يتولى الإنهاء
-        },
-        onShow: () {
-          debugPrint('[main] window shown from tray');
-        },
-        onToggleVpn: () async {
-          debugPrint('[main] toggle VPN from tray');
-          try {
-            if (_controller.state.status == VpnStatus.connected) {
-              await _controller.disconnect();
-            } else {
-              await _controller.connectLastConfig();
-            }
-          } catch (e) {
-            debugPrint('[main] toggle from tray failed: $e');
-          }
-        },
-      );
-
+        } catch (e) {
+          debugPrint('[main] toggle from tray failed: $e');
+        }
+      },
+    ).then((_) {
       // ✅ مزامنة حالة VPN مع C++ (اختياري — C++ يحدّث تلقائياً)
       _controller.addListener(_syncTrayWithVpn);
       _syncTrayWithVpn();
-    } catch (e, st) {
+      debugPrint('[main] >>> desktop.initialize done');
+    }).catchError((e, st) {
       debugPrint('[main] DesktopManager init failed: $e\n$st');
-    }
+    });
   }
 
   // ── 6. تشغيل التطبيق ────────────────────────────────────────────────────
+  debugPrint('[main] >>> before runApp');
   runApp(
     MultiProvider(
       providers: [
@@ -149,6 +182,7 @@ void main(List<String> args) async {
       child: const MyVpnApp(),
     ),
   );
+  debugPrint('[main] >>> after runApp');
 }
 
 // =============================================================================
@@ -161,7 +195,7 @@ Future<void> _runTunnelMode() async {
   final VpnBridge bridge = createVpnBridge();
 
   try {
-    await bridge.init();
+    await bridge.init().timeout(const Duration(seconds: 15));
     debugPrint('[tunnel] bridge initialized — staying alive');
   } catch (e, st) {
     debugPrint('[tunnel] bridge init failed: $e\n$st');
