@@ -1,7 +1,7 @@
 import 'dart:async' show Completer;
 import 'dart:io' show Platform, exit;
 
-import 'package:flutter/foundation.dart' show kIsWeb, debugPrint;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -12,6 +12,7 @@ import 'services/vpn_bridge.dart';
 import 'services/vpn_bridge_factory.dart';
 import 'services/windows_elevation.dart';
 import 'services/background_bootstrap.dart';
+import 'services/startup_logger.dart';
 import 'desktop/desktop_manager.dart';
 
 // =============================================================================
@@ -28,48 +29,47 @@ final _desktop = DesktopManager();
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  debugPrint('[main] >>> START args=$args');
+  // ✅ 0. تهيئة الـ logger أولاً — يكتب إلى ملف في Release أيضاً
+  await StartupLogger.initialize();
+  StartupLogger.log('[main] >>> START args=$args');
   if (!kIsWeb) {
-    debugPrint('[main] resolvedExecutable=${Platform.resolvedExecutable}');
+    StartupLogger.log(
+        '[main] resolvedExecutable=${Platform.resolvedExecutable}');
   }
 
   // ✅ 1. تهيئة العمل في الخلفية على Android فقط
-  //    (صلاحيات + JobScheduler + auto_start + إلغاء إعادة تشغيل معلقة)
-  //    محمية بـ try/catch + timeout حتى لا تُسقط التطبيق إن فشلت.
-  //    ⚠️ لا تُستدعى على Windows/Linux/macOS/Web.
   if (!kIsWeb && Platform.isAndroid) {
-    debugPrint('[main] >>> before BackgroundBootstrap');
+    StartupLogger.log('[main] >>> before BackgroundBootstrap');
     try {
       await BackgroundBootstrap.initialize()
           .timeout(const Duration(seconds: 10));
-      debugPrint('[main] BackgroundBootstrap initialized');
+      StartupLogger.log('[main] BackgroundBootstrap initialized');
     } catch (e, st) {
-      debugPrint('[main] BackgroundBootstrap.initialize failed: $e\n$st');
-      // لا نُسقط التطبيق — نكمل بدونه
+      StartupLogger.log(
+          '[main] BackgroundBootstrap.initialize failed: $e\n$st');
     }
-    debugPrint('[main] >>> after BackgroundBootstrap');
-  }
+    StartupLogger.log('[main] >>> after BackgroundBootstrap');
 
-  // ✅ 2. على Android — تحقق من إعفاء البطارية واطلبه إذا لزم
-  if (!kIsWeb && Platform.isAndroid) {
+    // تحقق من إعفاء البطارية
     try {
       final ignored =
           await BackgroundBootstrap.isBatteryOptimizationIgnored();
       if (!ignored) {
-        debugPrint('[main] battery optimization NOT ignored — requesting');
+        StartupLogger.log(
+            '[main] battery optimization NOT ignored — requesting');
         await BackgroundBootstrap.requestIgnoreBatteryOptimization();
       } else {
-        debugPrint('[main] battery optimization already ignored ✅');
+        StartupLogger.log('[main] battery optimization already ignored ✅');
       }
     } catch (e) {
-      debugPrint('[main] battery optimization check failed: $e');
+      StartupLogger.log('[main] battery optimization check failed: $e');
     }
   }
 
   final isDesktop = !kIsWeb &&
       (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
-  debugPrint('[main] >>> isDesktop=$isDesktop '
+  StartupLogger.log('[main] >>> isDesktop=$isDesktop '
       'tun=${args.contains("--tun")} '
       'elevated=${args.contains("--elevated")}');
 
@@ -83,39 +83,43 @@ void main(List<String> args) async {
   //    ⚠️ تخطَّ الفحص تماماً إذا كنا العملية المرفوعة (--elevated) لتجنب
   //    حلقة elevation لا نهائية.
   if (!kIsWeb && Platform.isWindows && !args.contains('--elevated')) {
-    debugPrint('[main] >>> before elevation check');
+    StartupLogger.log('[main] >>> before elevation check');
     bool admin = false;
     try {
       admin = await WindowsElevation.isAdmin()
           .timeout(const Duration(seconds: 8));
     } catch (e) {
-      debugPrint('[main] isAdmin check failed: $e — assuming false');
+      StartupLogger.log('[main] isAdmin check failed: $e — assuming false');
     }
-    debugPrint('[main] >>> after elevation check, admin=$admin');
+    StartupLogger.log('[main] >>> after elevation check, admin=$admin');
 
     if (!admin) {
+      StartupLogger.log('[main] requesting elevation...');
       final elevated = await WindowsElevation.requestElevationAndExit();
       if (!elevated) {
-        debugPrint('[main] elevation request failed — showing error UI');
+        StartupLogger.log(
+            '[main] elevation request failed — showing error UI');
         runApp(const _ElevationRequiredApp());
         return;
       }
       // العملية الأصلية خرجت داخل requestElevationAndExit عبر exit(0)
+      StartupLogger.log('[main] elevation succeeded — parent exiting');
       return;
     }
   } else if (!kIsWeb && Platform.isWindows) {
-    debugPrint('[main] running as elevated process — skipping admin check');
+    StartupLogger.log(
+        '[main] running as elevated process — skipping admin check');
   }
 
   // ── 3. إنشاء الجسر ──────────────────────────────────────────────────────
-  debugPrint('[main] >>> before createVpnBridge');
+  StartupLogger.log('[main] >>> before createVpnBridge');
   final VpnBridge bridge = createVpnBridge();
-  debugPrint('[main] >>> before bridge.init');
+  StartupLogger.log('[main] >>> before bridge.init');
   try {
     await bridge.init().timeout(const Duration(seconds: 15));
-    debugPrint('[main] >>> after bridge.init');
+    StartupLogger.log('[main] >>> after bridge.init');
   } catch (e, st) {
-    debugPrint('[main] bridge.init failed: $e\n$st');
+    StartupLogger.log('[main] bridge.init failed: $e\n$st');
     runApp(_BootstrapErrorApp(
       message: e.toString(),
       stack: st.toString(),
@@ -125,32 +129,31 @@ void main(List<String> args) async {
 
   // ── 4. VpnController ────────────────────────────────────────────────────
   _controller = VpnController(bridge);
-  debugPrint('[main] >>> controller ready');
+  StartupLogger.log('[main] >>> controller ready');
 
-  // ── 5. سطح المكتب: غلاف MethodChannel (C++ يدير النافذة/الشريط) ─────────
-  //    ⚠️ لا ننتظر initialize قبل runApp — قد يحجب النافذة.
+  // ── 5. سطح المكتب: fire-and-forget (لا نحجب runApp) ─────────────────────
   if (isDesktop) {
-    debugPrint('[main] >>> desktop.initialize (fire-and-forget)');
+    StartupLogger.log('[main] >>> desktop.initialize (fire-and-forget)');
     _desktop.initialize(
       onQuit: () async {
-        debugPrint('[main] onQuit → disconnecting VPN');
+        StartupLogger.log('[main] onQuit → disconnecting VPN');
         try {
           await _controller.disconnect();
         } catch (e) {
-          debugPrint('[main] disconnect on quit failed: $e');
+          StartupLogger.log('[main] disconnect on quit failed: $e');
         }
         try {
           await _desktop.dispose();
         } catch (e) {
-          debugPrint('[main] desktop dispose on quit failed: $e');
+          StartupLogger.log('[main] desktop dispose on quit failed: $e');
         }
         // لا exit هنا — C++ يتولى الإنهاء
       },
       onShow: () {
-        debugPrint('[main] window shown from tray');
+        StartupLogger.log('[main] window shown from tray');
       },
       onToggleVpn: () async {
-        debugPrint('[main] toggle VPN from tray');
+        StartupLogger.log('[main] toggle VPN from tray');
         try {
           if (_controller.state.status == VpnStatus.connected) {
             await _controller.disconnect();
@@ -158,21 +161,20 @@ void main(List<String> args) async {
             await _controller.connectLastConfig();
           }
         } catch (e) {
-          debugPrint('[main] toggle from tray failed: $e');
+          StartupLogger.log('[main] toggle from tray failed: $e');
         }
       },
     ).then((_) {
-      // ✅ مزامنة حالة VPN مع C++ (اختياري — C++ يحدّث تلقائياً)
       _controller.addListener(_syncTrayWithVpn);
       _syncTrayWithVpn();
-      debugPrint('[main] >>> desktop.initialize done');
+      StartupLogger.log('[main] >>> desktop.initialize done');
     }).catchError((e, st) {
-      debugPrint('[main] DesktopManager init failed: $e\n$st');
+      StartupLogger.log('[main] DesktopManager init failed: $e\n$st');
     });
   }
 
   // ── 6. تشغيل التطبيق ────────────────────────────────────────────────────
-  debugPrint('[main] >>> before runApp');
+  StartupLogger.log('[main] >>> before runApp');
   runApp(
     MultiProvider(
       providers: [
@@ -182,7 +184,7 @@ void main(List<String> args) async {
       child: const MyVpnApp(),
     ),
   );
-  debugPrint('[main] >>> after runApp');
+  StartupLogger.log('[main] >>> after runApp');
 }
 
 // =============================================================================
@@ -190,24 +192,23 @@ void main(List<String> args) async {
 // =============================================================================
 
 Future<void> _runTunnelMode() async {
-  debugPrint('[tunnel] starting background tunnel mode');
+  StartupLogger.log('[tunnel] starting background tunnel mode');
 
   final VpnBridge bridge = createVpnBridge();
 
   try {
     await bridge.init().timeout(const Duration(seconds: 15));
-    debugPrint('[tunnel] bridge initialized — staying alive');
+    StartupLogger.log('[tunnel] bridge initialized — staying alive');
   } catch (e, st) {
-    debugPrint('[tunnel] bridge init failed: $e\n$st');
+    StartupLogger.log('[tunnel] bridge init failed: $e\n$st');
     exit(1);
   }
 
-  // ابقَ حياً — C++ message loop يحافظ على العملية
   await Completer<void>().future;
 }
 
 // =============================================================================
-// _syncTrayWithVpn — no-op فعلياً (C++ يحدّث SystemTray)
+// _syncTrayWithVpn
 // =============================================================================
 
 void _syncTrayWithVpn() {
