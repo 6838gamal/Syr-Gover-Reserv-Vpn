@@ -32,13 +32,19 @@ class ServiceRestartReceiver : BroadcastReceiver() {
             val triggerAt = System.currentTimeMillis() + delayMs
 
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    am.canScheduleExactAlarms()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    // Android 12+ — قد يحتاج canScheduleExactAlarms()
+                    if (am.canScheduleExactAlarms()) {
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                        Log.d(TAG, "Restart alarm (exact) in ${delayMs}ms")
+                    } else {
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                        Log.d(TAG, "Restart alarm (inexact) in ${delayMs}ms")
+                    }
+                } else {
+                    // ✅ Android < 12: exact alarms دائماً مسموحة
                     am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
                     Log.d(TAG, "Restart alarm (exact) in ${delayMs}ms")
-                } else {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-                    Log.d(TAG, "Restart alarm (inexact) in ${delayMs}ms")
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "scheduleAlarm failed", e)
@@ -54,15 +60,25 @@ class ServiceRestartReceiver : BroadcastReceiver() {
             val js = appContext.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
             val component = ComponentName(appContext, RestartJobService::class.java)
 
+            // ✅ تأكد أن minimumLatency >= 1s (تجنب setMinimumLatency(0))
+            val minLatency = delayMs.coerceAtLeast(1_000L)
+            val overrideDeadline = minLatency + 10_000L
+
             val job = JobInfo.Builder(JOB_ID, component)
-                .setMinimumLatency(delayMs)
-                .setOverrideDeadline(delayMs + 10_000L)
-                .setPersisted(true)
+                .setMinimumLatency(minLatency)
+                .setOverrideDeadline(overrideDeadline)
+                .setPersisted(true)  // يحتاج RECEIVE_BOOT_COMPLETED
                 .build()
 
             try {
                 val result = js.schedule(job)
                 Log.d(TAG, "scheduleJob result=$result delayMs=$delayMs")
+                if (result != JobScheduler.RESULT_SUCCESS) {
+                    NotificationErrorLogger.log(
+                        appContext, "ServiceRestartReceiver/scheduleJob", null,
+                        "js.schedule returned $result (may need RECEIVE_BOOT_COMPLETED)"
+                    )
+                }
             } catch (e: Throwable) {
                 Log.e(TAG, "scheduleJob failed", e)
                 NotificationErrorLogger.log(appContext, "ServiceRestartReceiver/scheduleJob", e)
@@ -124,9 +140,19 @@ class ServiceRestartReceiver : BroadcastReceiver() {
             return
         }
 
-        if (MyVpnService.isRunning) {
-            Log.i(TAG, "VPN service already running — skip")
+        // ✅ فحص إضافي: isRunning قد يكون true حتى لو الخدمة ميتة
+        //    (إذا قُتلت بدون onDestroy)
+        if (MyVpnService.isRunning && MyVpnService.getInstance() != null) {
+            Log.i(TAG, "VPN service already running (isRunning=true, instance != null) — skip")
             return
+        }
+        
+        if (MyVpnService.isRunning && MyVpnService.getInstance() == null) {
+            Log.w(TAG, "VPN service isRunning=true but instance=null — service likely dead, restarting")
+            NotificationErrorLogger.log(
+                appContext, "ServiceRestartReceiver/staleInstance", null,
+                "isRunning=true but instance=null"
+            )
         }
 
         val svc = Intent(appContext, MyVpnService::class.java).apply {
