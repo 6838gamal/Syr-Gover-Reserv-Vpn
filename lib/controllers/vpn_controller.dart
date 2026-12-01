@@ -400,7 +400,9 @@ class VpnController extends ChangeNotifier {
 
     _resetHealth();
     _lastKickAt = null;
-    _lastNetworkChangeAt = null;   // ✅ إعادة تعيين debounce
+    // ✅ ابدأ الـ debounce من الآن — وليس null
+    //    هذا يمنع أول CAPS CHANGED بعد الاتصال من إطلاق kick
+    _lastNetworkChangeAt = DateTime.now();
     _lastNetworkKey = await NetworkIdentity.currentKey();
 
     try {
