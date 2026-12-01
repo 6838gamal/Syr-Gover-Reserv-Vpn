@@ -80,7 +80,6 @@ class MyVpnService : VpnService() {
 
         private const val MAX_AUTO_RECONNECT = 3
 
-        // ✅ حماية من kick المتكرر — إذا استُدعيت خلال <2s، تجاهل
         private const val KICK_MIN_INTERVAL_MS = 2_000L
 
         @Volatile
@@ -95,17 +94,14 @@ class MyVpnService : VpnService() {
         var currentTunnelState: Tunnel.State = Tunnel.State.DOWN
             private set
 
-        // ✅ uptime من بدء النفق (يستخدمه VpnHealthMonitor)
         @Volatile
         var tunnelUpTimeMs: Long = 0L
             private set
 
-        // ✅ عدّاد kick — للتشخيص
         private val kickCounter = AtomicInteger(0)
         @Volatile private var lastKickCaller: String = "(none)"
         @Volatile private var lastKickAtMs: Long = 0L
 
-        // ✅ قفل لضمان ذرية فحص/تحديث lastKickAtMs
         private val kickLock = Any()
 
         fun getKickStats(): Map<String, Any?> = mapOf(
@@ -124,11 +120,9 @@ class MyVpnService : VpnService() {
             }
         }
 
-        // ✅ الحقل يبقى private (لا يمكن تعديله من الخارج)
         @Volatile
         private var instance: MyVpnService? = null
 
-        // ✅ getter عام للقراءة فقط — يستخدمه VpnHealthMonitor
         internal fun getInstance(): MyVpnService? = instance
 
         fun start(ctx: Context, args: Map<String, Any>) {
@@ -189,19 +183,9 @@ class MyVpnService : VpnService() {
             }
         }
 
-        /**
-         * ✅ kick مع حماية حقيقية من التكرار.
-         *
-         * الإصلاح الحرج: الفحص يحدث BEFORE تحديث lastKickAtMs.
-         * في النسخة القديمة، كان `lastKickAtMs = now` قبل الفحص،
-         * مما جعل `now - lastKickAtMs` دائماً = 0 → الحماية لا تعمل أبداً.
-         *
-         * الآن: أي kick خلال 2 ثانية من kick سابق يُتجاهل.
-         */
         fun kick(): Boolean {
             val now = SystemClock.elapsedRealtime()
 
-            // ✅ الفحص أولاً — قبل تحديث lastKickAtMs
             synchronized(kickLock) {
                 if (lastKickAtMs != 0L) {
                     val sinceLast = now - lastKickAtMs
@@ -241,7 +225,6 @@ class MyVpnService : VpnService() {
                 return true
             }
 
-            // الخدمة لا تعمل — حاول إعادة تشغيلها
             Log.w(TAG, "kick called but service not running — attempting restart")
             VpnLogger.log(TAG, "kick called but service not running — attempting restart")
             val ctx = appContext
@@ -344,7 +327,6 @@ class MyVpnService : VpnService() {
             ACTION_CONNECT -> { handleConnectIntent(intent); START_STICKY }
             ACTION_DISCONNECT -> { handleDisconnectIntent(); START_NOT_STICKY }
             ACTION_KICK -> {
-                // ✅ kick غير متزامن — لا يُحظر main thread
                 scope.launch { kick() }
                 START_STICKY
             }
@@ -356,9 +338,6 @@ class MyVpnService : VpnService() {
         }
     }
 
-    // ==================================================================
-    // onTaskRemoved — شبكات أمان فقط
-    // ==================================================================
     override fun onTaskRemoved(rootIntent: Intent?) {
         Log.w(TAG, "onTaskRemoved — app swiped from recents")
         VpnLogger.log(TAG, "onTaskRemoved — app swiped from recents")
@@ -402,7 +381,6 @@ class MyVpnService : VpnService() {
         tunnel = null
         lastArgs = null
         currentConfigName = null
-        // ✅ تحديث الحالة فوراً
         currentTunnelState = Tunnel.State.DOWN
         tunnelUpTimeMs = 0L
         stopForegroundCompat(removeNotification = true)
@@ -461,9 +439,12 @@ class MyVpnService : VpnService() {
                 stopForegroundCompat(removeNotification = true)
             }
             willRestart -> {
-                Log.d(TAG, "onDestroy: will restart — keeping notification DETACHED")
-                VpnLogger.log(TAG, "onDestroy: keeping notification DETACHED")
-                stopForegroundCompat(removeNotification = false)
+                // ✅ لا تستدعِ stopForegroundCompat — اترك الإشعار DETACHED
+                //    النظام سيعيد تشغيل الخدمة عبر START_STICKY
+                Log.d(TAG, "onDestroy: will restart — keeping notification DETACHED, no stopForeground")
+                VpnLogger.log(TAG, "onDestroy: will restart — keeping notification DETACHED")
+                // ✅ لا stopForegroundCompat هنا!
+                
                 try {
                     ServiceRestartReceiver.scheduleAlarm(this, 0)
                     ServiceRestartReceiver.scheduleJob(this, 30_000L)
@@ -576,7 +557,6 @@ class MyVpnService : VpnService() {
                 tunnel = null
                 lastArgs = null
                 currentConfigName = null
-                // ✅ تحديث الحالة فوراً — مهم لـ VpnHealthMonitor
                 currentTunnelState = Tunnel.State.DOWN
                 tunnelUpTimeMs = 0L
                 try { VpnStateBus.emit("disconnected", null) } catch (_: Throwable) {}
@@ -600,7 +580,6 @@ class MyVpnService : VpnService() {
         }
         isConnecting = true
 
-        // ✅ إغلاق النفق القديم مع محاولة ثانية عند الفشل
         try {
             tunnel?.let { old ->
                 try {
@@ -725,7 +704,6 @@ class MyVpnService : VpnService() {
         Log.d(TAG, "reconnect() — caller stack:\n$stack")
         try { VpnLogger.log(TAG, "reconnect() — caller:\n$stack") } catch (_: Throwable) {}
 
-        // ✅ حماية إضافية: إذا كان connect قيد التنفيذ، تجاهل
         if (isConnecting) {
             Log.w(TAG, "reconnect: connect already in progress — ignored")
             VpnLogger.log(TAG, "reconnect: connect already in progress — ignored")
