@@ -1,6 +1,8 @@
 package gamalsolutions.syria.syrgovervpn
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.SystemClock
 import kotlinx.coroutines.*
 import java.net.InetSocketAddress
@@ -13,10 +15,12 @@ import java.net.Socket
  * - هل هناك اتصال إنترنت؟ (عبر الشبكة الحقيقية، ليس عبر النفق)
  * - مدة التشغيل (uptime)
  *
- * ✅ إصلاح حرج: لا نحتفظ بـ vpnService كـ val — نستخدم getInstance()
- *    في كل استدعاء testConnectivity()، لأن VpnHealthMonitor يُنشأ
- *    في MyVpnApp.onCreate() قبل MyVpnService، لذلك getInstance() يُرجع
- *    null في ذلك الوقت. لو خزّناه كـ val، يبقى null نهائياً.
+ * ✅ إصلاح: نستخدم Network.bindSocket() بدلاً من VpnService.protect()
+ *    لأن MyVpnService لا ينشئ النفق بنفسه (GoBackend يفعل ذلك)،
+ *    لذلك protect() على MyVpnService يُرجع false دائماً.
+ *
+ *    Network.bindSocket() يربط الـ Socket بالشبكة الحقيقية مباشرة،
+ *    متجاوزاً النفق، ويعمل مع أي VpnService.
  */
 class VpnHealthMonitor(
     private val context: Context,
@@ -94,25 +98,32 @@ class VpnHealthMonitor(
             "PROBE: running=$running tunnel=$tunnelState uptime=$uptimeStr mem=$memInfo"
         )
 
-        // ✅ اختبر الاتصال بالإنترنت عبر الشبكة الحقيقية (مع protect)
+        // ✅ اختبر الاتصال بالإنترنت عبر الشبكة الحقيقية (مع bindSocket)
         if (running && tunnelState == "UP") {
             testConnectivity()
         }
     }
 
     /**
-     * اختبار اتصال بـ DNS عبر Socket مع تمرير عبر VpnService.protect()
-     * هذا يضمن أن الاختبار يمر عبر الشبكة الحقيقية (Wi-Fi/Mobile)
-     * وليس عبر النفق، مما يعطي نتيجة دقيقة.
+     * اختبار اتصال بـ DNS عبر Socket مع ربط بالشبكة الحقيقية.
      *
-     * ✅ الحصول على vpnService في كل استدعاء (وليس كـ val).
-     *    هذا يحل مشكلة "CONNECTIVITY SKIP: vpnService is null"
-     *    لأن VpnHealthMonitor يُنشأ قبل MyVpnService.
+     * ✅ إصلاح حرج: نستخدم Network.bindSocket() بدلاً من VpnService.protect()
+     *    لأن MyVpnService لا ينشئ النفق بنفسه (GoBackend يفعل ذلك على
+     *    instance آخر من VpnService)، لذلك protect() على MyVpnService
+     *    يُرجع false دائماً.
+     *
+     *    Network.bindSocket() يربط الـ Socket بالشبكة النشطة مباشرة،
+     *    متجاوزاً النفق، ويعمل مع أي VpnService.
      */
     private fun testConnectivity() {
-        val vpn = MyVpnService.getInstance()
-        if (vpn == null) {
-            VpnLogger.network(TAG, "CONNECTIVITY SKIP: vpnService is null (service not running?)")
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm == null) {
+            VpnLogger.network(TAG, "CONNECTIVITY SKIP: ConnectivityManager unavailable")
+            return
+        }
+
+        val activeNetwork: Network = cm.activeNetwork ?: run {
+            VpnLogger.network(TAG, "CONNECTIVITY SKIP: no active network")
             return
         }
 
@@ -122,16 +133,8 @@ class VpnHealthMonitor(
             var socket: Socket? = null
             try {
                 socket = Socket()
-                // ✅ الحل: تمرير Socket عبر VpnService.protect() لتجاوز النفق
-                val protected = vpn.protect(socket)
-                if (!protected) {
-                    VpnLogger.network(
-                        TAG,
-                        "CONNECTIVITY SKIP: protect() returned false for $host:$port"
-                    )
-                    socket.close()
-                    continue
-                }
+                // ✅ الحل: ربط Socket بالشبكة الحقيقية (وليس النفق)
+                activeNetwork.bindSocket(socket)
 
                 socket.connect(InetSocketAddress(host, port), 3000)
                 socket.close()
@@ -141,7 +144,7 @@ class VpnHealthMonitor(
                 consecutiveConnectivityFails = 0  // ✅ نجاح → إعادة تعيين العداد
                 VpnLogger.network(
                     TAG,
-                    "CONNECTIVITY OK: $host:$port reachable in ${elapsed}ms (protected, via real network)"
+                    "CONNECTIVITY OK: $host:$port reachable in ${elapsed}ms (via real network, bindSocket)"
                 )
                 return  // نجاح — لا حاجة لتجربة خوادم أخرى
             } catch (e: Throwable) {
