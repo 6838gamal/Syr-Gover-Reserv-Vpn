@@ -15,12 +15,10 @@ import java.net.Socket
  * - هل هناك اتصال إنترنت؟ (عبر الشبكة الحقيقية، ليس عبر النفق)
  * - مدة التشغيل (uptime)
  *
- * ✅ إصلاح: نستخدم Network.bindSocket() بدلاً من VpnService.protect()
- *    لأن MyVpnService لا ينشئ النفق بنفسه (GoBackend يفعل ذلك)،
- *    لذلك protect() على MyVpnService يُرجع false دائماً.
- *
- *    Network.bindSocket() يربط الـ Socket بالشبكة الحقيقية مباشرة،
- *    متجاوزاً النفق، ويعمل مع أي VpnService.
+ * ✅ إصلاح حرج: نستخدم Network.getSocketFactory() بدلاً من Socket() + bindSocket()
+ *    لأن bindSocket() قد يفشل بصمت (SocketTimeoutException مع IP النفق 10.8.0.5).
+ *    Network.getSocketFactory().createSocket() يضمن أن الـ Socket يمر عبر
+ *    الشبكة الحقيقية (Wi-Fi) وليس النفق.
  */
 class VpnHealthMonitor(
     private val context: Context,
@@ -98,7 +96,7 @@ class VpnHealthMonitor(
             "PROBE: running=$running tunnel=$tunnelState uptime=$uptimeStr mem=$memInfo"
         )
 
-        // ✅ اختبر الاتصال بالإنترنت عبر الشبكة الحقيقية (مع bindSocket)
+        // ✅ اختبر الاتصال بالإنترنت عبر الشبكة الحقيقية (مع socketFactory)
         if (running && tunnelState == "UP") {
             testConnectivity()
         }
@@ -107,13 +105,14 @@ class VpnHealthMonitor(
     /**
      * اختبار اتصال بـ DNS عبر Socket مع ربط بالشبكة الحقيقية.
      *
-     * ✅ إصلاح حرج: نستخدم Network.bindSocket() بدلاً من VpnService.protect()
-     *    لأن MyVpnService لا ينشئ النفق بنفسه (GoBackend يفعل ذلك على
-     *    instance آخر من VpnService)، لذلك protect() على MyVpnService
-     *    يُرجع false دائماً.
+     * ✅ الحل النهائي: نستخدم Network.getSocketFactory().createSocket()
+     *    بدلاً من Socket() + bindSocket().
      *
-     *    Network.bindSocket() يربط الـ Socket بالشبكة النشطة مباشرة،
-     *    متجاوزاً النفق، ويعمل مع أي VpnService.
+     *    السبب: bindSocket() قد يفشل بصمت، مما يجعل الـ Socket يمر عبر
+     *    النفق (10.8.0.5) بدلاً من Wi-Fi → SocketTimeoutException.
+     *
+     *    Network.getSocketFactory() يضمن أن الـ Socket يمر عبر الشبكة
+     *    الحقيقية (Wi-Fi) مباشرة — بدون أي التباس.
      */
     private fun testConnectivity() {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -132,10 +131,8 @@ class VpnHealthMonitor(
             val t0 = SystemClock.elapsedRealtime()
             var socket: Socket? = null
             try {
-                socket = Socket()
-                // ✅ الحل: ربط Socket بالشبكة الحقيقية (وليس النفق)
-                activeNetwork.bindSocket(socket)
-
+                // ✅ الحل: Network.getSocketFactory() يضمن المرور عبر الشبكة الحقيقية
+                socket = activeNetwork.socketFactory.createSocket() as Socket
                 socket.connect(InetSocketAddress(host, port), 3000)
                 socket.close()
                 socket = null
@@ -144,7 +141,7 @@ class VpnHealthMonitor(
                 consecutiveConnectivityFails = 0  // ✅ نجاح → إعادة تعيين العداد
                 VpnLogger.network(
                     TAG,
-                    "CONNECTIVITY OK: $host:$port reachable in ${elapsed}ms (via real network, bindSocket)"
+                    "CONNECTIVITY OK: $host:$port reachable in ${elapsed}ms (via real network, socketFactory)"
                 )
                 return  // نجاح — لا حاجة لتجربة خوادم أخرى
             } catch (e: Throwable) {
