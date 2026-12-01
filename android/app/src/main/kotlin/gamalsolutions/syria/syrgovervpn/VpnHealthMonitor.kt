@@ -3,6 +3,7 @@ package gamalsolutions.syria.syrgovervpn
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.SystemClock
 import kotlinx.coroutines.*
 import java.net.InetSocketAddress
@@ -15,10 +16,8 @@ import java.net.Socket
  * - هل هناك اتصال إنترنت؟ (عبر الشبكة الحقيقية، ليس عبر النفق)
  * - مدة التشغيل (uptime)
  *
- * ✅ إصلاح حرج: نستخدم Network.getSocketFactory() بدلاً من Socket() + bindSocket()
- *    لأن bindSocket() قد يفشل بصمت (SocketTimeoutException مع IP النفق 10.8.0.5).
- *    Network.getSocketFactory().createSocket() يضمن أن الـ Socket يمر عبر
- *    الشبكة الحقيقية (Wi-Fi) وليس النفق.
+ * ✅ إصلاح نهائي: نبحث عن شبكة غير VPN في allNetworks
+ *    لأن activeNetwork على Android 9 قد يُرجع النفق نفسه.
  */
 class VpnHealthMonitor(
     private val context: Context,
@@ -33,16 +32,14 @@ class VpnHealthMonitor(
     private var lastRunning: Boolean = false
     private var startTimeMs: Long = 0
 
-    // ✅ تتبع فشل الاتصال المتتالي (لتجنب الإنذارات الكاذبة)
     private var consecutiveConnectivityFails = 0
-    private val maxConnectivityFails = 3  // 3 دورات = 90 ثانية قبل إعلان فشل حقيقي
+    private val maxConnectivityFails = 3
 
-    // ✅ خوادم DNS متعددة للاختبار (fallback)
     private val dnsServers = listOf(
-        "1.1.1.1" to 53,       // Cloudflare
-        "8.8.8.8" to 53,       // Google
-        "9.9.9.9" to 53,       // Quad9
-        "208.67.222.222" to 53 // OpenDNS
+        "1.1.1.1" to 53,
+        "8.8.8.8" to 53,
+        "9.9.9.9" to 53,
+        "208.67.222.222" to 53
     )
 
     fun start(intervalMs: Long = 30_000L) {
@@ -75,7 +72,6 @@ class VpnHealthMonitor(
             SystemClock.elapsedRealtime() - startTimeMs
         } else 0L
 
-        // سجل تغيير الحالة فقط عند التغيّر
         val stateKey = "$running|$tunnelState"
         if (stateKey != lastState) {
             val prev = lastState
@@ -88,7 +84,6 @@ class VpnHealthMonitor(
         }
         lastRunning = running
 
-        // سجل كل دورة في network (مفصل)
         val uptimeStr = formatDuration(uptimeMs)
         val memInfo = getMemoryInfo()
         VpnLogger.network(
@@ -96,24 +91,11 @@ class VpnHealthMonitor(
             "PROBE: running=$running tunnel=$tunnelState uptime=$uptimeStr mem=$memInfo"
         )
 
-        // ✅ اختبر الاتصال بالإنترنت عبر الشبكة الحقيقية (مع socketFactory)
         if (running && tunnelState == "UP") {
             testConnectivity()
         }
     }
 
-    /**
-     * اختبار اتصال بـ DNS عبر Socket مع ربط بالشبكة الحقيقية.
-     *
-     * ✅ الحل النهائي: نستخدم Network.getSocketFactory().createSocket()
-     *    بدلاً من Socket() + bindSocket().
-     *
-     *    السبب: bindSocket() قد يفشل بصمت، مما يجعل الـ Socket يمر عبر
-     *    النفق (10.8.0.5) بدلاً من Wi-Fi → SocketTimeoutException.
-     *
-     *    Network.getSocketFactory() يضمن أن الـ Socket يمر عبر الشبكة
-     *    الحقيقية (Wi-Fi) مباشرة — بدون أي التباس.
-     */
     private fun testConnectivity() {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         if (cm == null) {
@@ -121,29 +103,28 @@ class VpnHealthMonitor(
             return
         }
 
-        val activeNetwork: Network = cm.activeNetwork ?: run {
-            VpnLogger.network(TAG, "CONNECTIVITY SKIP: no active network")
+        val realNetwork: Network? = findNonVpnNetwork(cm)
+        if (realNetwork == null) {
+            VpnLogger.network(TAG, "CONNECTIVITY SKIP: no non-VPN network found")
             return
         }
 
-        // ✅ جرب خوادم DNS متعددة — أول نجاح يكفي
         for ((host, port) in dnsServers) {
             val t0 = SystemClock.elapsedRealtime()
             var socket: Socket? = null
             try {
-                // ✅ الحل: Network.getSocketFactory() يضمن المرور عبر الشبكة الحقيقية
-                socket = activeNetwork.socketFactory.createSocket() as Socket
+                socket = realNetwork.socketFactory.createSocket() as Socket
                 socket.connect(InetSocketAddress(host, port), 3000)
                 socket.close()
                 socket = null
 
                 val elapsed = SystemClock.elapsedRealtime() - t0
-                consecutiveConnectivityFails = 0  // ✅ نجاح → إعادة تعيين العداد
+                consecutiveConnectivityFails = 0
                 VpnLogger.network(
                     TAG,
-                    "CONNECTIVITY OK: $host:$port reachable in ${elapsed}ms (via real network, socketFactory)"
+                    "CONNECTIVITY OK: $host:$port reachable in ${elapsed}ms (via real network, non-VPN)"
                 )
-                return  // نجاح — لا حاجة لتجربة خوادم أخرى
+                return
             } catch (e: Throwable) {
                 val elapsed = SystemClock.elapsedRealtime() - t0
                 try { socket?.close() } catch (_: Throwable) {}
@@ -151,11 +132,9 @@ class VpnHealthMonitor(
                     TAG,
                     "CONNECTIVITY TRY FAIL: $host:$port unreachable after ${elapsed}ms (${e.javaClass.simpleName}: ${e.message})"
                 )
-                // جرب الخادم التالي
             }
         }
 
-        // ✅ كل الخوادم فشلت — سجل الإنذار مع العداد
         consecutiveConnectivityFails++
         if (consecutiveConnectivityFails >= maxConnectivityFails) {
             VpnLogger.network(
@@ -167,6 +146,31 @@ class VpnHealthMonitor(
                 TAG,
                 "CONNECTIVITY WARN: all DNS servers unreachable (attempt $consecutiveConnectivityFails/$maxConnectivityFails) — waiting"
             )
+        }
+    }
+
+    private fun findNonVpnNetwork(cm: ConnectivityManager): Network? {
+        return try {
+            val networks = cm.allNetworks
+            for (network in networks) {
+                val caps = cm.getNetworkCapabilities(network) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    continue
+                }
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    continue
+                }
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                ) {
+                    return network
+                }
+            }
+            null
+        } catch (e: Throwable) {
+            VpnLogger.error(TAG, "findNonVpnNetwork failed", e)
+            null
         }
     }
 
