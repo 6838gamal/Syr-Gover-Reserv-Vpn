@@ -28,16 +28,33 @@ final _desktop = DesktopManager();
 void main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // ✅ تهيئة العمل في الخلفية على Android
+  // ✅ 1. تهيئة العمل في الخلفية على Android
   //    (صلاحيات + JobScheduler + auto_start + إلغاء إعادة تشغيل معلقة)
   //    لا تفعل شيئاً على Windows/Linux/macOS/Web.
   //    محمية بـ try/catch حتى لا تُسقط التطبيق إن فشلت.
   try {
-    await BackgroundBootstrap.initialize();
+    await BackgroundBootstrap.initialize()
+        .timeout(const Duration(seconds: 10));
     debugPrint('[main] BackgroundBootstrap initialized');
   } catch (e, st) {
     debugPrint('[main] BackgroundBootstrap.initialize failed: $e\n$st');
     // لا نُسقط التطبيق — نكمل بدونه
+  }
+
+  // ✅ 2. على Android — تحقق من إعفاء البطارية واطلبه إذا لزم
+  if (!kIsWeb && Platform.isAndroid) {
+    try {
+      final ignored =
+          await BackgroundBootstrap.isBatteryOptimizationIgnored();
+      if (!ignored) {
+        debugPrint('[main] battery optimization NOT ignored — requesting');
+        await BackgroundBootstrap.requestIgnoreBatteryOptimization();
+      } else {
+        debugPrint('[main] battery optimization already ignored ✅');
+      }
+    } catch (e) {
+      debugPrint('[main] battery optimization check failed: $e');
+    }
   }
 
   final isDesktop = !kIsWeb &&
