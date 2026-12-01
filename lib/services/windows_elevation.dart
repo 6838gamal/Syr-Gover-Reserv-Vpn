@@ -15,6 +15,9 @@ class WindowsElevation {
   /// ويتخطى main() فحص isAdmin مجدداً.
   static const String _elevatedFlag = '--elevated';
 
+  /// يُنهي العملية ولا يعود — Dart يفهم Never فيمنع dead_code.
+  static Never _exitNow() => exit(0);
+
   // ══════════════════════════════════════════════════════════════════
   // isAdmin — فحص Integrity Level
   // ══════════════════════════════════════════════════════════════════
@@ -128,18 +131,17 @@ class WindowsElevation {
 
       final pidStr = (r.stdout as String).trim();
       debugPrint('[elevation] PS launched pid=$pidStr');
-      final pid = int.tryParse(pidStr);
-      if (pid == null || pid <= 0) return false;
+      final childPid = int.tryParse(pidStr);
+      if (childPid == null || childPid <= 0) return false;
 
-      final alive = await _waitForNewProcessStart(pid);
+      final alive = await _waitForNewProcessStart(childPid);
       if (alive) {
         // ✅ تأكدنا أن العملية الجديدة حيّة → اخرج
-        exit(0);
-        return true;
+        _exitNow();
       }
 
       // لم نتأكد — لكن قد تكون بدأت. لا نخرج، نجرّب الاحتياطي.
-      debugPrint('[elevation] PS pid=$pid not confirmed alive — fallback');
+      debugPrint('[elevation] PS pid=$childPid not confirmed alive — fallback');
       return false;
     } catch (e) {
       debugPrint('[elevation] _tryPowerShell failed: $e');
@@ -178,16 +180,15 @@ class WindowsElevation {
 
       final pidStr = (r.stdout as String).trim();
       debugPrint('[elevation] cmd launched pid=$pidStr');
-      final pid = int.tryParse(pidStr);
-      if (pid == null || pid <= 0) return false;
+      final childPid = int.tryParse(pidStr);
+      if (childPid == null || childPid <= 0) return false;
 
-      final alive = await _waitForNewProcessStart(pid);
+      final alive = await _waitForNewProcessStart(childPid);
       if (alive) {
-        exit(0);
-        return true;
+        _exitNow();
       }
 
-      debugPrint('[elevation] cmd pid=$pid not confirmed alive');
+      debugPrint('[elevation] cmd pid=$childPid not confirmed alive');
       return false;
     } catch (e) {
       debugPrint('[elevation] _tryCmdPowerShell failed: $e');
@@ -201,7 +202,7 @@ class WindowsElevation {
 
   /// يعيد `true` إذا تأكدنا أن PID حيّ، `false` إذا انتهت المهلة.
   /// **لا يخرج من العملية.**
-  static Future<bool> _waitForNewProcessStart(int pid) async {
+  static Future<bool> _waitForNewProcessStart(int targetPid) async {
     const maxWait = Duration(seconds: 3);
     const checkInterval = Duration(milliseconds: 150);
     final deadline = DateTime.now().add(maxWait);
@@ -210,7 +211,7 @@ class WindowsElevation {
       try {
         final r = await Process.run(
           'tasklist',
-          ['/FI', 'PID eq $pid', '/NH'],
+          ['/FI', 'PID eq $targetPid', '/NH'],
           runInShell: false,
         ).timeout(const Duration(seconds: 2));
 
@@ -218,16 +219,16 @@ class WindowsElevation {
           final out = (r.stdout as String).trim();
           if (out.isNotEmpty && !out.toLowerCase().contains('no tasks')) {
             // tasklist /NH يعيد: image_name  PID  session  ...
-            // نتحقق أن العمود الثاني == pid (وليس مجرد contains)
+            // نتحقق أن العمود الثاني == targetPid (وليس مجرد contains)
             final fields = out.split(RegExp(r'\s+'));
-            if (fields.length >= 2 && fields[1] == '$pid') {
+            if (fields.length >= 2 && fields[1] == '$targetPid') {
               // مهلة صغيرة إضافية للتأكد من أن العملية لم تمت فوراً
               await Future.delayed(const Duration(milliseconds: 300));
               // تحقق ثانٍ
               try {
                 final r2 = await Process.run(
                   'tasklist',
-                  ['/FI', 'PID eq $pid', '/NH'],
+                  ['/FI', 'PID eq $targetPid', '/NH'],
                   runInShell: false,
                 ).timeout(const Duration(seconds: 2));
                 if (r2.exitCode == 0) {
