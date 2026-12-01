@@ -50,8 +50,6 @@ class MainActivity : FlutterActivity() {
 
     override fun onStart() {
         Log.d(TAG, "MainActivity.onStart")
-        // ✅ ملاحظة: لا نستدعي AppLifecycle.onForeground() هنا —
-        //    ProcessLifecycleOwner في MyVpnApp هو المصدر الوحيد.
         super.onStart()
     }
 
@@ -79,7 +77,6 @@ class MainActivity : FlutterActivity() {
 
     override fun onStop() {
         Log.d(TAG, "MainActivity.onStop")
-        // ✅ لا نستدعي AppLifecycle.onBackground() هنا — ProcessLifecycleOwner يتولى ذلك.
         super.onStop()
     }
 
@@ -114,7 +111,7 @@ class MainActivity : FlutterActivity() {
                             Log.d(TAG, "kick requested")
                             val ok = MyVpnService.kick()
                             Log.d(TAG, "kick → $ok")
-                            result.success(ok)   // ✅ Boolean حقيقي
+                            result.success(ok)
                         }
                         "isConnected" -> {
                             val state = VpnStateBus.snapshot()["state"] as? String
@@ -191,7 +188,7 @@ class MainActivity : FlutterActivity() {
                             Log.d(TAG, "scheduleJobWatchdog")
                             val ok = (application as? MyVpnApp)?.ensureWatchdogScheduled() ?: false
                             Log.d(TAG, "scheduleJobWatchdog → $ok")
-                            result.success(ok)   // ✅ Boolean حقيقي
+                            result.success(ok)
                         }
                         "cancelJobWatchdog" -> {
                             Log.d(TAG, "cancelJobWatchdog")
@@ -217,7 +214,6 @@ class MainActivity : FlutterActivity() {
                         }
 
                         "requestIgnoreBatteryOptimization" -> {
-                            // ✅ تفويض إلى handleBatteryOptimization (فيه fallback)
                             Log.d(TAG, "requestIgnoreBatteryOptimization")
                             handleBatteryOptimization(result)
                         }
@@ -233,9 +229,6 @@ class MainActivity : FlutterActivity() {
                             )
                         }
 
-                        // ============================================================
-                        // قنوات السجلات
-                        // ============================================================
                         "getLogDirectory" -> {
                             val path = VpnLogger.getLogDirectoryPath()
                             Log.d(TAG, "getLogDirectory → $path")
@@ -416,6 +409,21 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        // ✅ إذا لم يكن الإعفاء ممنوحاً، اطلبه قبل بدء الاتصال (best-effort)
+        if (!isIgnoringBatteryOptimizations()) {
+            Log.w(TAG, "handleConnect: battery optimization not ignored — requesting")
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (e: Throwable) {
+                Log.w(TAG, "handleConnect: failed to request ignore battery optimizations", e)
+            }
+        }
+
         try {
             MyVpnService.start(this, args)
             result.success(null)
@@ -537,9 +545,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /**
-     * ✅ طلب إعفاء البطارية مرة واحدة عند أول فتح.
-     */
     private fun maybeAskBatteryOptimizationOnce() {
         try {
             if (isIgnoringBatteryOptimizations()) return
@@ -549,7 +554,6 @@ class MainActivity : FlutterActivity() {
 
             prefs.edit().putBoolean(KEY_BATTERY_ASKED, true).apply()
 
-            // تأخير بسيط لترك Flutter يبدأ
             Handler(Looper.getMainLooper()).postDelayed({
                 try {
                     if (!isIgnoringBatteryOptimizations()) {
@@ -563,7 +567,6 @@ class MainActivity : FlutterActivity() {
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "maybeAskBatteryOptimizationOnce fallback failed", e)
-                    // لا نزعج المستخدم بـ fallback هنا — handleBatteryOptimization متاح عبر Flutter
                 }
             }, 2500L)
         } catch (e: Throwable) {
