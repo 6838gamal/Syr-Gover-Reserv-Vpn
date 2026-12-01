@@ -29,12 +29,14 @@ class MainActivity : FlutterActivity() {
         private const val EVENT_CHANNEL = "com.example.myvpn/vpn_events"
         private const val REQUEST_VPN = 1001
         private const val REQUEST_NOTIF = 1002
+        private const val REQUEST_BATTERY_OPT = 1003
         private const val PREFS_BATTERY_OPT = "battery_opt_prompt"
         private const val KEY_BATTERY_ASKED = "asked"
     }
 
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingNotifResult: MethodChannel.Result? = null
+    private var pendingBatteryResult: MethodChannel.Result? = null
 
     // ------------------------------------------------------------------
     // Lifecycle
@@ -56,6 +58,14 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         Log.d(TAG, "MainActivity.onResume")
+
+        // ✅ إذا كان هناك طلب إعفاء بطارية معلق، أكمله
+        if (pendingBatteryResult != null) {
+            val nowIgnoring = isIgnoringBatteryOptimizations()
+            Log.d(TAG, "onResume: battery optimization check → ignoring=$nowIgnoring")
+            try { pendingBatteryResult?.success(nowIgnoring) } catch (_: Throwable) {}
+            pendingBatteryResult = null
+        }
 
         if (pendingPermissionResult != null) {
             Log.w(TAG, "onResume: releasing stale VPN permission result")
@@ -321,6 +331,7 @@ class MainActivity : FlutterActivity() {
             pendingPermissionResult?.success(granted)
             pendingPermissionResult = null
         }
+        // ✅ لا شيء لـ REQUEST_BATTERY_OPT — نتحقق في onResume
     }
 
     override fun onRequestPermissionsResult(
@@ -371,6 +382,9 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /**
+     * ✅ handleConnect — طلب الإعفاء + autostart + بدء الخدمة
+     */
     private fun handleConnect(call: MethodCall, result: MethodChannel.Result) {
         @Suppress("UNCHECKED_CAST")
         val args = call.arguments as? Map<String, Any>
@@ -409,9 +423,11 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // ✅ إذا لم يكن الإعفاء ممنوحاً، اطلبه قبل بدء الاتصال (best-effort)
-        if (!isIgnoringBatteryOptimizations()) {
-            Log.w(TAG, "handleConnect: battery optimization not ignored — requesting")
+        // ✅ 1. إعفاء البطارية — إذا لم يكن ممنوحاً، اطلبه
+        val batteryOk = isIgnoringBatteryOptimizations()
+        if (!batteryOk) {
+            Log.w(TAG, "handleConnect: battery optimization NOT ignored — requesting")
+            VpnLogger.log(TAG, "handleConnect: battery optimization NOT ignored")
             try {
                 startActivity(
                     Intent(
@@ -422,8 +438,20 @@ class MainActivity : FlutterActivity() {
             } catch (e: Throwable) {
                 Log.w(TAG, "handleConnect: failed to request ignore battery optimizations", e)
             }
+        } else {
+            Log.d(TAG, "handleConnect: battery optimization already ignored ✅")
         }
 
+        // ✅ 2. Autostart (للأجهزة الصينية) — best-effort
+        try {
+            if (openAutoStartSettingsInternal()) {
+                Log.d(TAG, "handleConnect: autostart settings opened")
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "handleConnect: autostart settings failed", e)
+        }
+
+        // ✅ 3. بدء الخدمة — بعد طلب الإعفاء (best-effort)
         try {
             MyVpnService.start(this, args)
             result.success(null)
@@ -497,6 +525,9 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /**
+     * ✅ handleBatteryOptimization — مع حفظ pendingBatteryResult للتحقق في onResume
+     */
     private fun handleBatteryOptimization(result: MethodChannel.Result) {
         try {
             if (isIgnoringBatteryOptimizations()) {
@@ -504,6 +535,10 @@ class MainActivity : FlutterActivity() {
                 result.success(true)
                 return
             }
+
+            // ✅ حفظ result للتحقق في onResume
+            pendingBatteryResult = result
+
             try {
                 startActivity(
                     Intent(
@@ -511,20 +546,22 @@ class MainActivity : FlutterActivity() {
                         Uri.parse("package:$packageName")
                     )
                 )
-                result.success(true)
+                Log.d(TAG, "handleBatteryOptimization: launched REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
                 return
             } catch (e: Exception) {
                 Log.w(TAG, "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS failed: ${e.message}", e)
                 NotificationErrorLogger.log(this, "handleBatteryOptimization/requestIgnore", e)
             }
+
             try {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                result.success(true)
+                Log.d(TAG, "handleBatteryOptimization: launched IGNORE_BATTERY_OPTIMIZATION_SETTINGS")
                 return
             } catch (e: Exception) {
                 Log.w(TAG, "IGNORE_BATTERY_OPTIMIZATION_SETTINGS failed: ${e.message}", e)
                 NotificationErrorLogger.log(this, "handleBatteryOptimization/settings", e)
             }
+
             try {
                 startActivity(
                     Intent(
@@ -532,19 +569,26 @@ class MainActivity : FlutterActivity() {
                         Uri.parse("package:$packageName")
                     )
                 )
-                result.success(true)
+                Log.d(TAG, "handleBatteryOptimization: launched APPLICATION_DETAILS_SETTINGS")
+                return
             } catch (e: Exception) {
                 Log.e(TAG, "all battery optimization intents failed", e)
                 NotificationErrorLogger.log(this, "handleBatteryOptimization/allFailed", e)
-                result.success(false)
             }
+
+            pendingBatteryResult = null
+            result.success(false)
         } catch (e: Exception) {
             Log.e(TAG, "battery optimization intent failed", e)
             NotificationErrorLogger.log(this, "handleBatteryOptimization", e)
+            pendingBatteryResult = null
             result.success(false)
         }
     }
 
+    /**
+     * ✅ طلب إعفاء البطارية مرة واحدة عند أول فتح
+     */
     private fun maybeAskBatteryOptimizationOnce() {
         try {
             if (isIgnoringBatteryOptimizations()) return
