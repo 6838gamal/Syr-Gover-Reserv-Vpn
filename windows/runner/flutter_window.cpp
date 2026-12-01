@@ -27,12 +27,6 @@ static void Log(const char* msg) {
   fflush(stderr);
 }
 
-static void LogW(const wchar_t* msg) {
-  OutputDebugStringW(L"[flutter_window] ");
-  OutputDebugStringW(msg);
-  OutputDebugStringW(L"\n");
-}
-
 // =============================================================================
 // Globals
 // =============================================================================
@@ -81,7 +75,6 @@ bool FlutterWindow::OnCreate() {
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   Log("SetChildContent OK");
 
-  // ── اقرأ إعدادات الرجستري ─────────────────────────────────────────────
   RegistryManager registry;
   const bool startMinimized = registry.GetStartMinimized();
   Log(startMinimized ? "StartMinimized=true" : "StartMinimized=false");
@@ -90,7 +83,6 @@ bool FlutterWindow::OnCreate() {
   Log(shouldShowWindow ? "will show window on first frame"
                        : "will stay hidden (tray only)");
 
-  // ── SetNextFrameCallback لإظهار النافذة ───────────────────────────────
   flutter_controller_->engine()->SetNextFrameCallback([&, shouldShowWindow]() {
     Log("SetNextFrameCallback fired");
     if (shouldShowWindow) {
@@ -116,7 +108,7 @@ bool FlutterWindow::OnCreate() {
     }
   }).detach();
 
-  // ── SystemTray: فقط في الوضع العادي ───────────────────────────────────
+  // ── SystemTray ─────────────────────────────────────────────────────────
   if (!tunnel_mode_) {
     Log("creating SystemTray...");
     system_tray_ = std::make_unique<SystemTray>();
@@ -176,7 +168,7 @@ bool FlutterWindow::OnCreate() {
     Log("soundEffect channel invoked");
   }
 
-  // ── AutoConnect بعد ثانية — مع حماية من UAF ────────────────────────────
+  // ── AutoConnect بعد ثانية ──────────────────────────────────────────────
   if (system_tray_ && system_tray_->GetAutoConnect()) {
     Log("scheduling auto-connect after 1s");
     std::thread([this]() {
