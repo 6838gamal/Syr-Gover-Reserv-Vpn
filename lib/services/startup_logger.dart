@@ -1,4 +1,4 @@
-import 'dart:io' show File, FileMode, Directory, Platform;
+import 'dart:io' show File, FileMode, Directory, Platform, pid;
 import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 
 /// Logger يكتب إلى stdout + ملف على القرص.
