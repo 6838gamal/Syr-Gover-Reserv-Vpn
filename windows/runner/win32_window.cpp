@@ -14,7 +14,6 @@ namespace {
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
-/// Registry key for app theme preference.
 constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
   L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme";
@@ -24,14 +23,10 @@ static int g_active_window_count = 0;
 
 using EnableNonClientDpiScaling = BOOL __stdcall(HWND hwnd);
 
-// Scale helper to convert logical scaler values to physical using passed in
-// scale factor
 int Scale(int source, double scale_factor) {
   return static_cast<int>(source * scale_factor);
 }
 
-// Dynamically loads the |EnableNonClientDpiScaling| from the User32 module.
-// This API is only needed for PerMonitor V1 awareness mode.
 void EnableFullDpiSupportIfAvailable(HWND hwnd) {
   HMODULE user32_module = LoadLibraryA("User32.dll");
   if (!user32_module) {
@@ -48,12 +43,10 @@ void EnableFullDpiSupportIfAvailable(HWND hwnd) {
 
 }  // namespace
 
-// Manages the Win32Window's window class registration.
 class WindowClassRegistrar {
  public:
   ~WindowClassRegistrar() = default;
 
-  // Returns the singleton registrar instance.
   static WindowClassRegistrar* GetInstance() {
     if (!instance_) {
       instance_ = new WindowClassRegistrar();
@@ -61,19 +54,12 @@ class WindowClassRegistrar {
     return instance_;
   }
 
-  // Returns the name of the window class, registering the class if it hasn't
-  // previously been registered.
   const wchar_t* GetWindowClass();
-
-  // Unregisters the window class. Should only be called if there are no
-  // instances of the window.
   void UnregisterWindowClass();
 
  private:
   WindowClassRegistrar() = default;
-
   static WindowClassRegistrar* instance_;
-
   bool class_registered_ = false;
 };
 
@@ -147,7 +133,6 @@ bool Win32Window::Show() {
   return ShowWindow(window_handle_, SW_SHOWNORMAL);
 }
 
-// static
 LRESULT CALLBACK Win32Window::WndProc(HWND const window,
                                       UINT const message,
                                       WPARAM const wparam,
@@ -173,18 +158,12 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
-    // ═════════════════════════════════════════════════════════════════════
-    // WM_CLOSE — محذوف عمداً
-    // FlutterWindow::MessageHandler يعترضه أولاً.
-    // ═════════════════════════════════════════════════════════════════════
+    // WM_CLOSE — يعترضه FlutterWindow::MessageHandler أولاً.
+    // هنا فقط إذا لم يعترضه FlutterWindow (مثلاً tunnel_mode معطل).
 
     case WM_DESTROY:
-      // ✅ إصلاح: لا نستدعي Destroy() هنا — FlutterWindow::OnDestroy
-      // سيتولى PostQuitMessage. استدعاء Destroy() من WM_DESTROY كان
-      // يسبب استدعاء OnDestroy() مرتين (مرة من هنا، ومرة من ~Win32Window).
+      // ✅ لا Destroy() هنا — يمنع الاستدعاء المزدوج لـ OnDestroy
       window_handle_ = nullptr;
-      // ملاحظة: OnDestroy() سيُستدعى من FlutterWindow::OnDestroy
-      // عبر التسلسل الطبيعي. لا نستدعيه هنا لتجنب التسلسل المزدوج.
       if (quit_on_close_) {
         PostQuitMessage(0);
       }
@@ -203,7 +182,6 @@ Win32Window::MessageHandler(HWND hwnd,
     case WM_SIZE: {
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
-        // Size and position the child window.
         MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
                    rect.bottom - rect.top, TRUE);
       }
@@ -225,8 +203,7 @@ Win32Window::MessageHandler(HWND hwnd,
 }
 
 void Win32Window::Destroy() {
-  // ✅ إصلاح: استدعاء OnDestroy() فقط إذا كانت النافذة موجودة.
-  // هذا يمنع الاستدعاء المزدوج عند فشل OnCreate.
+  // ✅ استدعاء OnDestroy() فقط إذا كانت النافذة موجودة
   if (window_handle_) {
     OnDestroy();
     DestroyWindow(window_handle_);
@@ -268,7 +245,6 @@ void Win32Window::SetQuitOnClose(bool quit_on_close) {
 }
 
 bool Win32Window::OnCreate() {
-  // No-op; provided for subclasses.
   return true;
 }
 
