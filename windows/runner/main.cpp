@@ -18,7 +18,6 @@ static bool HasArg(const std::vector<std::string>& args, const char* flag) {
   return std::find(args.begin(), args.end(), flag) != args.end();
 }
 
-// سجل تشخيصي — يظهر في OutputDebugString + stderr (إن وُجد console)
 static void Log(const char* msg) {
   OutputDebugStringA("[main.cpp] ");
   OutputDebugStringA(msg);
@@ -27,7 +26,6 @@ static void Log(const char* msg) {
   fflush(stderr);
 }
 
-// تحقق من وجود ملف مطلوب بجانب الـ exe
 static bool FileExists(const wchar_t* path) {
   const DWORD attrs = GetFileAttributesW(path);
   return attrs != INVALID_FILE_ATTRIBUTES &&
@@ -49,7 +47,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (tunnel_mode) Log("mode: tunnel");
   if (elevated_mode) Log("mode: elevated");
 
-  // ── فحص ملفات Flutter المطلوبة قبل أي شيء ────────────────────────────────
+  // ── فحص ملفات Flutter المطلوبة ──────────────────────────────────────────
   if (!FileExists(L"data\\icudtl.dat")) {
     Log("FATAL: data\\icudtl.dat missing");
     MessageBoxW(nullptr,
@@ -76,8 +74,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   const DWORD last_error = GetLastError();
   Log("Mutex created");
 
-  // تخطَّ فحص الـ single-instance عند الرفع (elevated) لأن العملية الأصلية
-  // قد لا تكون قد انتهت بعد
   if (!elevated_mode && last_error == ERROR_ALREADY_EXISTS) {
     Log("ERROR_ALREADY_EXISTS — existing instance detected");
     if (!tunnel_mode) {
@@ -86,20 +82,21 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
         Log("found existing window — restoring");
         ShowWindow(hwnd, SW_RESTORE);
         SetForegroundWindow(hwnd);
+        if (hMutex) CloseHandle(hMutex);
+        return 0;
       } else {
-        Log("existing window NOT found");
+        Log("existing window NOT found — continuing anyway");
+        // لا نخرج — نكمل. قد يكون Mutex قديماً من تشغيل سابق.
       }
     }
-    if (hMutex) CloseHandle(hMutex);
-    Log("exiting due to existing instance");
-    return 0;
+    // لا نخرج — نكمل
   }
 
   if (elevated_mode) {
     Log("elevated mode: skipping single-instance check");
   }
 
-  // ── Console attach (للتشخيص) ─────────────────────────────────────────────
+  // ── Console attach ───────────────────────────────────────────────────────
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
     Log("console attached for debugger");
@@ -109,7 +106,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   HRESULT hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   if (FAILED(hr)) {
     Log("CoInitializeEx FAILED");
-    // لا نخرج — قد يعمل Flutter بدونه في بعض الحالات
   } else {
     Log("CoInitializeEx OK");
   }
@@ -143,7 +139,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
   Log("window.Create OK");
 
-  // ✅ لا تُغلق العملية عند إغلاق النافذة — التحكم من Dart عبر window_manager
   window.SetQuitOnClose(false);
   Log("SetQuitOnClose(false) done — entering message loop");
 
