@@ -75,6 +75,7 @@ bool FlutterWindow::OnCreate() {
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   Log("SetChildContent OK");
 
+  // ── اقرأ إعدادات الرجستري ─────────────────────────────────────────────
   RegistryManager registry;
   const bool startMinimized = registry.GetStartMinimized();
   Log(startMinimized ? "StartMinimized=true" : "StartMinimized=false");
@@ -96,7 +97,7 @@ bool FlutterWindow::OnCreate() {
 
   auto messenger = flutter_controller_->engine()->messenger();
 
-  // ── تحميل DXCore في خيط منفصل — لا نحجب OnCreate ──────────────────────
+  // ── تحميل DXCore في خيط منفصل ─────────────────────────────────────────
   Log("scheduling g_dxcore.Load() on background thread...");
   std::thread([]() {
     Log("background: calling g_dxcore.Load()...");
@@ -108,64 +109,80 @@ bool FlutterWindow::OnCreate() {
     }
   }).detach();
 
-  // ── SystemTray ─────────────────────────────────────────────────────────
+  // ── SystemTray: فقط في الوضع العادي ───────────────────────────────────
   if (!tunnel_mode_) {
     Log("creating SystemTray...");
-    system_tray_ = std::make_unique<SystemTray>();
-    system_tray_->Initialize(
-        GetHandle(), GetModuleHandle(nullptr),
-        [this](SystemTray::TrayAction action) { HandleTrayAction(action); });
-    g_system_tray = system_tray_.get();
-    Log("SystemTray initialized");
+    try {
+      system_tray_ = std::make_unique<SystemTray>();
+      system_tray_->Initialize(
+          GetHandle(), GetModuleHandle(nullptr),
+          [this](SystemTray::TrayAction action) { HandleTrayAction(action); });
+      g_system_tray = system_tray_.get();
+      Log("SystemTray initialized");
 
-    system_tray_->SetLaunchOnStartup(registry.IsLaunchOnStartupEnabled());
-    system_tray_->SetAutoConnect(registry.GetAutoConnect());
-    system_tray_->SetStartMinimized(registry.GetStartMinimized());
-    system_tray_->SetForceClose(registry.GetForceClose());
+      system_tray_->SetLaunchOnStartup(registry.IsLaunchOnStartupEnabled());
+      system_tray_->SetAutoConnect(registry.GetAutoConnect());
+      system_tray_->SetStartMinimized(registry.GetStartMinimized());
+      system_tray_->SetForceClose(registry.GetForceClose());
 
-    const bool soundEffect = registry.GetSoundEffect();
-    system_tray_->SetSoundEffect(soundEffect);
+      const bool soundEffect = registry.GetSoundEffect();
+      system_tray_->SetSoundEffect(soundEffect);
 
-    const int serviceMode = registry.GetServiceMode();
-    if (serviceMode == 0) {
-      system_tray_->SetProxyService(true);
-      system_tray_->SetSystemProxy(false);
-      system_tray_->SetVPNMode(false);
-    } else if (serviceMode == 1) {
-      system_tray_->SetProxyService(false);
-      system_tray_->SetSystemProxy(true);
-      system_tray_->SetVPNMode(false);
-    } else if (serviceMode == 2) {
-      system_tray_->SetProxyService(false);
-      system_tray_->SetSystemProxy(false);
-      system_tray_->SetVPNMode(true);
+      const int serviceMode = registry.GetServiceMode();
+      if (serviceMode == 0) {
+        system_tray_->SetProxyService(true);
+        system_tray_->SetSystemProxy(false);
+        system_tray_->SetVPNMode(false);
+      } else if (serviceMode == 1) {
+        system_tray_->SetProxyService(false);
+        system_tray_->SetSystemProxy(true);
+        system_tray_->SetVPNMode(false);
+      } else if (serviceMode == 2) {
+        system_tray_->SetProxyService(false);
+        system_tray_->SetSystemProxy(false);
+        system_tray_->SetVPNMode(true);
+      }
+
+      system_tray_->UpdateIcon(SystemTray::TrayIconStatus::Standby);
+      system_tray_->UpdateTooltip(L"DefyxVPN - Ready");
+      Log("SystemTray configured");
+    } catch (const std::exception& e) {
+      Log("SystemTray failed — continuing without tray");
+    } catch (...) {
+      Log("SystemTray failed (unknown) — continuing without tray");
     }
-
-    system_tray_->UpdateIcon(SystemTray::TrayIconStatus::Standby);
-    system_tray_->UpdateTooltip(L"DefyxVPN - Ready");
-    Log("SystemTray configured");
   }
 
   // ── VPNChannelHandler ──────────────────────────────────────────────────
   Log("creating VPNChannelHandler...");
-  vpn_channel_handler_ = std::make_unique<VPNChannelHandler>(
-      messenger, GetHandle(), &g_dxcore, g_system_tray);
-  vpn_channel_handler_->SetupChannels();
-  Log("VPNChannelHandler setup OK");
+  try {
+    vpn_channel_handler_ = std::make_unique<VPNChannelHandler>(
+        messenger, GetHandle(), &g_dxcore, g_system_tray);
+    vpn_channel_handler_->SetupChannels();
+    Log("VPNChannelHandler setup OK");
+  } catch (const std::exception& e) {
+    Log("VPNChannelHandler failed — continuing without VPN channel");
+  } catch (...) {
+    Log("VPNChannelHandler failed (unknown) — continuing");
+  }
 
   // ── إشعار Dart بـ soundEffect ──────────────────────────────────────────
   if (system_tray_ && flutter_controller_) {
-    auto sound_channel =
-        std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-            messenger, "com.defyx.vpn",
-            &flutter::StandardMethodCodec::GetInstance());
+    try {
+      auto sound_channel =
+          std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+              messenger, "com.defyx.vpn",
+              &flutter::StandardMethodCodec::GetInstance());
 
-    flutter::EncodableMap args;
-    args[flutter::EncodableValue("value")] =
-        flutter::EncodableValue(system_tray_->GetSoundEffect());
-    sound_channel->InvokeMethod(
-        "setSoundEffect", std::make_unique<flutter::EncodableValue>(args));
-    Log("soundEffect channel invoked");
+      flutter::EncodableMap args;
+      args[flutter::EncodableValue("value")] =
+          flutter::EncodableValue(system_tray_->GetSoundEffect());
+      sound_channel->InvokeMethod(
+          "setSoundEffect", std::make_unique<flutter::EncodableValue>(args));
+      Log("soundEffect channel invoked");
+    } catch (...) {
+      Log("soundEffect channel failed");
+    }
   }
 
   // ── AutoConnect بعد ثانية ──────────────────────────────────────────────
@@ -217,7 +234,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 // =============================================================================
-// OnDestroy
+// OnDestroy — ✅ لا PostQuitMessage هنا مباشرة
 // =============================================================================
 
 void FlutterWindow::OnDestroy() {
@@ -250,6 +267,10 @@ void FlutterWindow::OnDestroy() {
   Win32Window::OnDestroy();
   Log("OnDestroy: Win32Window::OnDestroy done");
 
+  // ✅ PostQuitMessage يُستدعى فقط عند الإغلاق الحقيقي
+  // (وليس عند SW_HIDE — لأن OnDestroy لا يُستدعى عند SW_HIDE)
+  // هذا صحيح: OnDestroy يُستدعى فقط من DestroyWindow.
+  // عند SW_HIDE، لا OnDestroy → لا PostQuitMessage → يبقى في الخلفية.
   PostQuitMessage(0);
   Log("OnDestroy: PostQuitMessage posted");
 }
@@ -279,15 +300,17 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_CLOSE:
       Log("WM_CLOSE received");
       if (tunnel_mode_) {
+        Log("WM_CLOSE: tunnel mode — destroying window");
         DestroyWindow(hwnd);
         return 0;
       }
+      // ✅ الإصلاح: إذا ForceClose = false → إخفاء فقط (يبقى في الخلفية)
       if (system_tray_ && !system_tray_->GetForceClose()) {
-        Log("WM_CLOSE: hiding to tray");
+        Log("WM_CLOSE: hiding to tray — app stays in background");
         ShowWindow(hwnd, SW_HIDE);
         return 0;
       }
-      Log("WM_CLOSE: destroying window");
+      Log("WM_CLOSE: ForceClose=true — destroying window (app exits)");
       DestroyWindow(hwnd);
       return 0;
 
@@ -351,7 +374,7 @@ void FlutterWindow::HandleTrayAction(SystemTray::TrayAction action) {
       break;
 
     case SystemTray::TrayAction::Exit:
-      Log("tray Exit action");
+      Log("tray Exit action — destroying window (app exits)");
       if (g_dxcore.IsLoaded()) {
         g_dxcore.StopVPN();
         g_dxcore.Stop();
