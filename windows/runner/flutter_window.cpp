@@ -146,8 +146,9 @@ bool FlutterWindow::OnCreate() {
       system_tray_->UpdateIcon(SystemTray::TrayIconStatus::Standby);
       system_tray_->UpdateTooltip(L"DefyxVPN - Ready");
       Log("SystemTray configured");
-    } catch (const std::exception& e) {
+    } catch (const std::exception& e) {          // ← ✅ e مستخدم
       Log("SystemTray failed — continuing without tray");
+      Log(e.what());
     } catch (...) {
       Log("SystemTray failed (unknown) — continuing without tray");
     }
@@ -160,8 +161,9 @@ bool FlutterWindow::OnCreate() {
         messenger, GetHandle(), &g_dxcore, g_system_tray);
     vpn_channel_handler_->SetupChannels();
     Log("VPNChannelHandler setup OK");
-  } catch (const std::exception& e) {
+  } catch (const std::exception& e) {            // ← ✅ e مستخدم
     Log("VPNChannelHandler failed — continuing without VPN channel");
+    Log(e.what());
   } catch (...) {
     Log("VPNChannelHandler failed (unknown) — continuing");
   }
@@ -269,8 +271,6 @@ void FlutterWindow::OnDestroy() {
 
   // ✅ PostQuitMessage يُستدعى فقط عند الإغلاق الحقيقي
   // (وليس عند SW_HIDE — لأن OnDestroy لا يُستدعى عند SW_HIDE)
-  // هذا صحيح: OnDestroy يُستدعى فقط من DestroyWindow.
-  // عند SW_HIDE، لا OnDestroy → لا PostQuitMessage → يبقى في الخلفية.
   PostQuitMessage(0);
   Log("OnDestroy: PostQuitMessage posted");
 }
