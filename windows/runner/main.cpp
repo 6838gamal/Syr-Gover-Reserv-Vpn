@@ -64,6 +64,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (elevated_mode) Log("mode: elevated");
 
   // ── فحص الصلاحيات — قبل أي شيء آخر ──────────────────────────────────────
+  // ⚠️ ملاحظة: الـ manifest يحتوي requireAdministrator، لذا UAC يظهر تلقائياً.
+  // هذا الفحص احتياطي فقط إذا تم تعطيل UAC أو تشغيل الـ exe من CMD مرفوع.
   if (!elevated_mode && !IsRunningAsAdmin()) {
     Log("not running as admin — requesting elevation via ShellExecute");
 
@@ -140,8 +142,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
         return 0;
       } else {
         Log("existing window NOT found — continuing anyway");
+        // لا نخرج — نكمل. قد يكون Mutex قديماً من تشغيل سابق.
       }
     }
+    // لا نخرج — نكمل
   }
 
   if (elevated_mode) {
@@ -151,6 +155,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // ── Console attach ─────────────────────────────────────────────────────
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
+    Log("console attached for debugger");
   }
 
   // ── COM init ───────────────────────────────────────────────────────────
