@@ -79,36 +79,12 @@ void main(List<String> args) async {
     return;
   }
 
-  // ── 2. Windows: elevation قبل أي شيء آخر ────────────────────────────────
-  //    ⚠️ تخطَّ الفحص تماماً إذا كنا العملية المرفوعة (--elevated) لتجنب
-  //    حلقة elevation لا نهائية.
-  if (!kIsWeb && Platform.isWindows && !args.contains('--elevated')) {
-    StartupLogger.log('[main] >>> before elevation check');
-    bool admin = false;
-    try {
-      admin = await WindowsElevation.isAdmin()
-          .timeout(const Duration(seconds: 8));
-    } catch (e) {
-      StartupLogger.log('[main] isAdmin check failed: $e — assuming false');
-    }
-    StartupLogger.log('[main] >>> after elevation check, admin=$admin');
-
-    if (!admin) {
-      StartupLogger.log('[main] requesting elevation...');
-      final elevated = await WindowsElevation.requestElevationAndExit();
-      if (!elevated) {
-        StartupLogger.log(
-            '[main] elevation request failed — showing error UI');
-        runApp(const _ElevationRequiredApp());
-        return;
-      }
-      // العملية الأصلية خرجت داخل requestElevationAndExit عبر exit(0)
-      StartupLogger.log('[main] elevation succeeded — parent exiting');
-      return;
-    }
-  } else if (!kIsWeb && Platform.isWindows) {
-    StartupLogger.log(
-        '[main] running as elevated process — skipping admin check');
+  // ── 2. Windows: elevation — معطّل لأن الـ manifest فيه requireAdministrator ─
+  //    Windows يطلب UAC تلقائياً قبل بدء العملية، لذا لا حاجة لفحص هنا.
+  //    هذا يمنع حلقة elevation اللانهائية و exit(0) المبكر الذي يقتل العملية.
+  if (!kIsWeb && Platform.isWindows) {
+    StartupLogger.log('[main] Windows: skipping elevation check '
+        '(manifest has requireAdministrator)');
   }
 
   // ── 3. إنشاء الجسر ──────────────────────────────────────────────────────
