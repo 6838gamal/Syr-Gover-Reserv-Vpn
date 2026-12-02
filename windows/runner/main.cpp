@@ -1,6 +1,7 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -9,6 +10,8 @@
 
 #include "flutter_window.h"
 #include "utils.h"
+
+#pragma comment(lib, "Shell32.lib")
 
 // =============================================================================
 // Helpers
@@ -32,6 +35,19 @@ static bool FileExists(const wchar_t* path) {
          !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+static bool IsRunningAsAdmin() {
+  BOOL isAdmin = FALSE;
+  PSID adminGroup = nullptr;
+  SID_IDENTIFIER_AUTHORITY ntAuthority = SECURITY_NT_AUTHORITY;
+  if (AllocateAndInitializeSid(&ntAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID,
+                                DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0,
+                                &adminGroup)) {
+    CheckTokenMembership(nullptr, adminGroup, &isAdmin);
+    FreeSid(adminGroup);
+  }
+  return isAdmin != FALSE;
+}
+
 // =============================================================================
 // wWinMain
 // =============================================================================
@@ -47,7 +63,45 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (tunnel_mode) Log("mode: tunnel");
   if (elevated_mode) Log("mode: elevated");
 
-  // ── فحص ملفات Flutter المطلوبة ──────────────────────────────────────────
+  // ── فحص الصلاحيات — قبل أي شيء آخر ──────────────────────────────────────
+  if (!elevated_mode && !IsRunningAsAdmin()) {
+    Log("not running as admin — requesting elevation via ShellExecute");
+
+    wchar_t exePath[MAX_PATH];
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+
+    SHELLEXECUTEINFOW sei = { sizeof(sei) };
+    sei.lpVerb = L"runas";
+    sei.lpFile = exePath;
+    sei.lpParameters = L"--elevated";
+    sei.hwnd = nullptr;
+    sei.nShow = SW_NORMAL;
+
+    if (ShellExecuteExW(&sei)) {
+      Log("elevation requested — parent exiting");
+      return 0;
+    } else {
+      DWORD err = GetLastError();
+      if (err == ERROR_CANCELLED) {
+        Log("user cancelled UAC");
+        MessageBoxW(nullptr,
+                    L"التطبيق يحتاج صلاحيات مسؤول للتشغيل.\n"
+                    L"شغّله بزر الفأرة الأيمن → \"Run as administrator\".",
+                    L"صلاحيات مطلوبة", MB_ICONWARNING | MB_OK);
+      } else {
+        Log("ShellExecuteEx failed");
+        MessageBoxW(nullptr,
+                    L"فشل طلب الصلاحيات.\n"
+                    L"شغّل التطبيق كمسؤول يدوياً.",
+                    L"خطأ", MB_ICONERROR | MB_OK);
+      }
+      return EXIT_FAILURE;
+    }
+  }
+
+  Log(elevated_mode ? "running as elevated" : "running as admin");
+
+  // ── فحص ملفات Flutter ──────────────────────────────────────────────────
   if (!FileExists(L"data\\icudtl.dat")) {
     Log("FATAL: data\\icudtl.dat missing");
     MessageBoxW(nullptr,
@@ -59,14 +113,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   if (!FileExists(L"flutter_windows.dll")) {
     Log("FATAL: flutter_windows.dll missing");
     MessageBoxW(nullptr,
-                L"ملف flutter_windows.dll ناقص بجانب التطبيق.\n"
-                L"أعد بناء التطبيق: flutter build windows --release",
+                L"ملف flutter_windows.dll ناقص.\n"
+                L"أعد بناء التطبيق.",
                 L"خطأ في بدء التشغيل", MB_ICONERROR | MB_OK);
     return EXIT_FAILURE;
   }
   Log("required files present");
 
-  // ── Single-instance Mutex ────────────────────────────────────────────────
+  // ── Single-instance Mutex ──────────────────────────────────────────────
   HANDLE hMutex = CreateMutexW(
       nullptr, TRUE,
       tunnel_mode ? L"DefyxVPN_TunnelInstance" : L"DefyxVPN_SingleInstance");
@@ -86,23 +140,20 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
         return 0;
       } else {
         Log("existing window NOT found — continuing anyway");
-        // لا نخرج — نكمل. قد يكون Mutex قديماً من تشغيل سابق.
       }
     }
-    // لا نخرج — نكمل
   }
 
   if (elevated_mode) {
     Log("elevated mode: skipping single-instance check");
   }
 
-  // ── Console attach ───────────────────────────────────────────────────────
+  // ── Console attach ─────────────────────────────────────────────────────
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
-    Log("console attached for debugger");
   }
 
-  // ── COM init ─────────────────────────────────────────────────────────────
+  // ── COM init ───────────────────────────────────────────────────────────
   HRESULT hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   if (FAILED(hr)) {
     Log("CoInitializeEx FAILED");
@@ -110,12 +161,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     Log("CoInitializeEx OK");
   }
 
-  // ── Dart project ─────────────────────────────────────────────────────────
+  // ── Dart project ───────────────────────────────────────────────────────
   flutter::DartProject project(L"data");
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
   Log("DartProject created");
 
-  // ── Window ───────────────────────────────────────────────────────────────
+  // ── Window ─────────────────────────────────────────────────────────────
   FlutterWindow window(project, tunnel_mode);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(400, 700);
@@ -142,7 +193,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   window.SetQuitOnClose(false);
   Log("SetQuitOnClose(false) done — entering message loop");
 
-  // ── Message loop ─────────────────────────────────────────────────────────
+  // ── Message loop ───────────────────────────────────────────────────────
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0)) {
     ::TranslateMessage(&msg);
@@ -150,7 +201,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
   Log("message loop exited");
 
-  // ── Cleanup ──────────────────────────────────────────────────────────────
+  // ── Cleanup ────────────────────────────────────────────────────────────
   ::CoUninitialize();
   if (hMutex) {
     ReleaseMutex(hMutex);
