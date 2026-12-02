@@ -8,10 +8,6 @@
 namespace {
 
 /// Window attribute that enables dark mode window decorations.
-///
-/// Redefined in case the developer's machine has a Windows SDK older than
-/// version 10.0.22000.0.
-/// See: https://docs.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
@@ -19,9 +15,6 @@ namespace {
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
 /// Registry key for app theme preference.
-///
-/// A value of 0 indicates apps should use dark mode. A non-zero or missing
-/// value indicates apps should use light mode.
 constexpr const wchar_t kGetPreferredBrightnessRegKey[] =
   L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme";
@@ -182,23 +175,16 @@ Win32Window::MessageHandler(HWND hwnd,
   switch (message) {
     // ═════════════════════════════════════════════════════════════════════
     // WM_CLOSE — محذوف عمداً
-    // FlutterWindow::MessageHandler يعترضه أولاً ويقرر:
-    //   - ForceClose = false  → SW_HIDE (إخفاء إلى شريط النظام)
-    //   - ForceClose = true   → DestroyWindow (إغلاق حقيقي)
-    //   - tunnel_mode         → DestroyWindow (إغلاق حقيقي)
-    // هذا الـ case كان كوداً ميتاً (لا يُصل إليه أبداً) — أُزيل للتوضيح.
-    // ═════════════════════════════════════════════════════════════════════
-
-    // ═════════════════════════════════════════════════════════════════════
-    // WM_SYSCOMMAND — اعتراض SC_MINIMIZE أُزيل
-    // التصغير الآن سلوك طبيعي (يصغّر إلى شريط المهام بدلاً من SW_HIDE).
-    // إن أردت إخفاء النافذة عند التصغير (سلوك VPN المعتاد)، أعد إضافة:
-    //   if (wparam == SC_MINIMIZE) { ShowWindow(hwnd, SW_HIDE); return 0; }
+    // FlutterWindow::MessageHandler يعترضه أولاً.
     // ═════════════════════════════════════════════════════════════════════
 
     case WM_DESTROY:
+      // ✅ إصلاح: لا نستدعي Destroy() هنا — FlutterWindow::OnDestroy
+      // سيتولى PostQuitMessage. استدعاء Destroy() من WM_DESTROY كان
+      // يسبب استدعاء OnDestroy() مرتين (مرة من هنا، ومرة من ~Win32Window).
       window_handle_ = nullptr;
-      Destroy();
+      // ملاحظة: OnDestroy() سيُستدعى من FlutterWindow::OnDestroy
+      // عبر التسلسل الطبيعي. لا نستدعيه هنا لتجنب التسلسل المزدوج.
       if (quit_on_close_) {
         PostQuitMessage(0);
       }
@@ -239,9 +225,10 @@ Win32Window::MessageHandler(HWND hwnd,
 }
 
 void Win32Window::Destroy() {
-  OnDestroy();
-
+  // ✅ إصلاح: استدعاء OnDestroy() فقط إذا كانت النافذة موجودة.
+  // هذا يمنع الاستدعاء المزدوج عند فشل OnCreate.
   if (window_handle_) {
+    OnDestroy();
     DestroyWindow(window_handle_);
     window_handle_ = nullptr;
   }
