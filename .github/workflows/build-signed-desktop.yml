@@ -1,4 +1,4 @@
-name: Build Signed Flutter EXE (Single File)
+name: Build Signed Flutter EXE
 
 on:
   push:
@@ -14,59 +14,92 @@ jobs:
         uses: actions/checkout@v4
 
       # ============================================================
-      # 0.1) استخراج شهادة التوقيع من Secret (Base64 → PFX)
-      #      يحدد SIGNING_ENABLED=true/false لاستخدامه في if:
+      # 0) التحقق من شهادة التوقيع وفكّها (خطوة واحدة)
+      #    - تفحص وجود السر
+      #    - تفك Base64 → PFX
+      #    - تتحقق من الصلاحية و EKU
+      #    - تحدد SIGNING_ENABLED / SIGNING_STATUS
       # ============================================================
-      - name: Decode signing certificate from secret
+      - name: Verify & decode signing certificate
         shell: pwsh
         env:
           SIGNING_PFX_BASE64: ${{ secrets.SIGNING_PFX_BASE64 }}
           SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
         run: |
+          $enabled = $false
+          $status  = ""
+          $detail  = ""
+
           if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_BASE64)) {
-            Write-Warning "⚠️ SIGNING_PFX_BASE64 not set — signing disabled."
-            "SIGNING_ENABLED=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-            exit 0
+            $status = "DISABLED"
+            $detail = "SIGNING_PFX_BASE64 secret is not set — building UNSIGNED."
+            Write-Warning "⚠️ $detail"
           }
-          if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_PASSWORD)) {
-            Write-Error "❌ SIGNING_PFX_BASE64 set but SIGNING_PFX_PASSWORD is empty."
+          elseif ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_PASSWORD)) {
+            Write-Error "❌ SIGNING_PFX_BASE64 is set but SIGNING_PFX_PASSWORD is empty."
             exit 1
           }
-          $pfxPath = Join-Path $env:RUNNER_TEMP "signing.pfx"
-          $bytes = [Convert]::FromBase64String($env:SIGNING_PFX_BASE64)
-          [System.IO.File]::WriteAllBytes($pfxPath, $bytes)
-          Write-Host "✅ PFX written to $pfxPath ($($bytes.Length) bytes)"
-          "SIGNING_PFX_PATH=$pfxPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "SIGNING_ENABLED=true" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          else {
+            try {
+              $bytes   = [Convert]::FromBase64String($env:SIGNING_PFX_BASE64)
+              $pfxPath = Join-Path $env:RUNNER_TEMP "signing.pfx"
+              [System.IO.File]::WriteAllBytes($pfxPath, $bytes)
+              Write-Host "✅ PFX decoded: $pfxPath ($($bytes.Length) bytes)"
+
+              $pwd  = ConvertTo-SecureString -String $env:SIGNING_PFX_PASSWORD -AsPlainText -Force
+              $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($pfxPath, $pwd, 'Exportable')
+
+              Write-Host "Subject : $($cert.Subject)"
+              Write-Host "Issuer  : $($cert.Issuer)"
+              Write-Host "NotAfter: $($cert.NotAfter)"
+              Write-Host "Thumb   : $($cert.Thumbprint)"
+
+              if ($cert.NotAfter -lt (Get-Date)) {
+                Write-Error "❌ Certificate already expired ($($cert.NotAfter))"
+                exit 1
+              }
+              if ($cert.NotAfter -lt (Get-Date).AddDays(30)) {
+                Write-Warning "⚠️ Certificate expires in less than 30 days ($($cert.NotAfter))"
+              }
+
+              $eku = $cert.Extensions | Where-Object { $_.Oid.FriendlyName -match 'Extended Key Usage' }
+              if ($eku -and ($eku.Format($false) -notmatch 'Code Signing')) {
+                Write-Warning "⚠️ Certificate does not list Code Signing EKU"
+              }
+
+              "SIGNING_PFX_PATH=$pfxPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+              "SIGNING_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+              "SIGNING_CERT_EXPIRES=$($cert.NotAfter.ToString('yyyy-MM-dd'))" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+              $enabled = $true
+              $status  = "ENABLED"
+              $detail  = "Certificate loaded. Subject=$($cert.Subject); Expires=$($cert.NotAfter.ToString('yyyy-MM-dd'))"
+              Write-Host "✅ Signing ENABLED."
+            }
+            catch {
+              Write-Error "❌ Failed to load PFX: $($_.Exception.Message)"
+              exit 1
+            }
+          }
+
+          "SIGNING_ENABLED=$($enabled.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SIGNING_STATUS=$status" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          @"
+          ### 🔐 Code Signing Status: **$status**
+          $detail
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
       # ============================================================
-      # 0.2) التحقق من صلاحية الشهادة
+      # 0.1) بوابة اختيارية: منع البناء غير الموقّع على main
+      #      (علّقها إن كنت تريد السماح بالبناء غير الموقّع على main)
       # ============================================================
-      - name: Validate signing certificate
-        if: env.SIGNING_ENABLED == 'true'
+      - name: Require signing on main
+        if: github.ref == 'refs/heads/main' && env.SIGNING_ENABLED != 'true'
         shell: pwsh
-        env:
-          SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
         run: |
-          $pfx = $env:SIGNING_PFX_PATH
-          $pwd = ConvertTo-SecureString -String $env:SIGNING_PFX_PASSWORD -AsPlainText -Force
-          $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($pfx, $pwd, 'Exportable')
-          Write-Host "Subject : $($cert.Subject)"
-          Write-Host "Issuer  : $($cert.Issuer)"
-          Write-Host "NotAfter: $($cert.NotAfter)"
-          Write-Host "Thumb   : $($cert.Thumbprint)"
-          if ($cert.NotAfter -lt (Get-Date)) {
-            Write-Error "❌ Certificate already expired ($($cert.NotAfter))"
-            exit 1
-          }
-          if ($cert.NotAfter -lt (Get-Date).AddDays(30)) {
-            Write-Warning "⚠️ Certificate expires in less than 30 days"
-          }
-          $eku = $cert.Extensions | Where-Object { $_.Oid.FriendlyName -match 'Extended Key Usage' }
-          if ($eku -and ($eku.Format($false) -notmatch 'Code Signing')) {
-            Write-Warning "⚠️ Certificate does not list Code Signing EKU"
-          }
-          "SIGNING_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Error "❌ Signing is required on main, but SIGNING_PFX_BASE64 is not configured."
+          exit 1
 
       # ============================================================
       # 1) التحقق من إصدار Visual Studio
