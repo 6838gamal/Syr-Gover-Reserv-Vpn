@@ -1,4 +1,4 @@
-name: Build Flutter EXE (Single File)
+name: Build Signed Flutter EXE (Single File)
 
 on:
   push:
@@ -15,20 +15,21 @@ jobs:
 
       # ============================================================
       # 0.1) استخراج شهادة التوقيع من Secret (Base64 → PFX)
+      #      يحدد SIGNING_ENABLED=true/false لاستخدامه في if:
       # ============================================================
       - name: Decode signing certificate from secret
-        if: ${{ secrets.SIGNING_PFX_BASE64 != '' }}
         shell: pwsh
         env:
           SIGNING_PFX_BASE64: ${{ secrets.SIGNING_PFX_BASE64 }}
           SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_BASE64)) {
-            Write-Error "❌ SIGNING_PFX_BASE64 secret is empty"
-            exit 1
+            Write-Warning "⚠️ SIGNING_PFX_BASE64 not set — signing disabled."
+            "SIGNING_ENABLED=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            exit 0
           }
           if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_PASSWORD)) {
-            Write-Error "❌ SIGNING_PFX_PASSWORD secret is empty"
+            Write-Error "❌ SIGNING_PFX_BASE64 set but SIGNING_PFX_PASSWORD is empty."
             exit 1
           }
           $pfxPath = Join-Path $env:RUNNER_TEMP "signing.pfx"
@@ -36,12 +37,13 @@ jobs:
           [System.IO.File]::WriteAllBytes($pfxPath, $bytes)
           Write-Host "✅ PFX written to $pfxPath ($($bytes.Length) bytes)"
           "SIGNING_PFX_PATH=$pfxPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "SIGNING_ENABLED=true" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       # ============================================================
       # 0.2) التحقق من صلاحية الشهادة
       # ============================================================
       - name: Validate signing certificate
-        if: ${{ secrets.SIGNING_PFX_BASE64 != '' }}
+        if: env.SIGNING_ENABLED == 'true'
         shell: pwsh
         env:
           SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
@@ -455,7 +457,7 @@ jobs:
       # 14.1) توقيع EXE بعد تضمين manifest
       # ============================================================
       - name: Sign EXE (signtool)
-        if: ${{ secrets.SIGNING_PFX_BASE64 != '' }}
+        if: env.SIGNING_ENABLED == 'true'
         shell: pwsh
         env:
           SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
@@ -489,7 +491,7 @@ jobs:
       # 14.2) التحقق من التوقيع
       # ============================================================
       - name: Verify EXE signature
-        if: ${{ secrets.SIGNING_PFX_BASE64 != '' }}
+        if: env.SIGNING_ENABLED == 'true'
         shell: pwsh
         run: |
           $exe = Get-ChildItem "build\windows\x64\runner\Release" -Filter "*.exe" -ErrorAction SilentlyContinue |
@@ -558,7 +560,7 @@ jobs:
       # 17.1) توقيع ملف المثبّت النهائي
       # ============================================================
       - name: Sign installer EXE
-        if: ${{ secrets.SIGNING_PFX_BASE64 != '' }}
+        if: env.SIGNING_ENABLED == 'true'
         shell: pwsh
         env:
           SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
