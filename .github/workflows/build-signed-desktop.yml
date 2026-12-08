@@ -14,7 +14,7 @@ jobs:
         uses: actions/checkout@v4
 
       # ============================================================
-      # 0) التحقق من شهادة التوقيع وفكّها (خطوة واحدة)
+      # 0) التحقق من شهادة التوقيع وفكّها
       # ============================================================
       - name: Verify & decode signing certificate
         shell: pwsh
@@ -87,7 +87,21 @@ jobs:
           "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
       # ============================================================
-      # 0.1) بوابة اختيارية: منع البناء غير الموقّع على main
+      # 0.1) تثبيت الشهادة على الـ runner (للتحقق فقط)
+      # ============================================================
+      - name: Install cert on runner (for verification only)
+        if: env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $pwd = ConvertTo-SecureString -String "${{ secrets.SIGNING_PFX_PASSWORD }}" -Force -AsPlainText
+          $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($env:SIGNING_PFX_PATH, $pwd)
+          $cerPath = Join-Path $env:RUNNER_TEMP "signing.cer"
+          [IO.File]::WriteAllBytes($cerPath, $cert.Export('Cert'))
+          Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
+          Write-Host "✅ Certificate installed on runner trust store (for verification)."
+
+      # ============================================================
+      # 0.2) بوابة اختيارية: منع البناء غير الموقّع على main
       # ============================================================
       - name: Require signing on main
         if: github.ref == 'refs/heads/main' && env.SIGNING_ENABLED != 'true'
@@ -116,7 +130,7 @@ jobs:
         uses: microsoft/setup-msbuild@v2
 
       # ============================================================
-      # 3) تجهيز Flutter — مع cache: false (بناء نظيف)
+      # 3) تجهيز Flutter — cache: false (بناء نظيف)
       # ============================================================
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -158,20 +172,36 @@ jobs:
           }
 
       # ============================================================
-      # 4) flutter clean — قبل أي شيء آخر
+      # 4) flutter clean
       # ============================================================
       - name: Clean Flutter
         run: flutter clean
 
       # ============================================================
-      # 5) pubspec — نسخ pubspec_desktop.yaml
+      # 5) pubspec — نسخ pubspec_desktop.yaml مع مقارنة
       # ============================================================
-      - name: Use pubspec_desktop.yaml as pubspec.yaml
+      - name: Use pubspec_desktop.yaml as pubspec.yaml (with diff)
         shell: pwsh
         run: |
           if (-not (Test-Path "pubspec_desktop.yaml")) { Write-Error "pubspec_desktop.yaml not found!"; exit 1 }
+
+          # حفظ الأصل للمقارنة
+          if (Test-Path "pubspec.yaml") {
+            Copy-Item "pubspec.yaml" "pubspec_original.bak" -Force
+            Write-Host "=== DIFF between original pubspec.yaml and pubspec_desktop.yaml ==="
+            $orig = Get-Content "pubspec_original.bak" -Raw
+            $desk = Get-Content "pubspec_desktop.yaml" -Raw
+            if ($orig -ne $desk) {
+              Write-Warning "⚠️ pubspec_desktop.yaml differs from original pubspec.yaml!"
+              Compare-Object ($orig -split "`n") ($desk -split "`n") |
+                ForEach-Object { Write-Host "$($_.SideIndicator) $($_.InputObject)" }
+            } else {
+              Write-Host "✅ Files are identical."
+            }
+          }
+
           Copy-Item -Path "pubspec_desktop.yaml" -Destination "pubspec.yaml" -Force
-          Write-Host "--- pubspec.yaml ---"
+          Write-Host "--- pubspec.yaml (active) ---"
           Get-Content pubspec.yaml
 
       # ============================================================
@@ -240,23 +270,22 @@ jobs:
           Write-Host "Using mt.exe: $($mt.FullName)"
 
           "MT_EXE=$($mt.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "✅ MT_EXE saved to environment."
 
           & $mt.FullName -manifest $manifest -validate_manifest
           if ($LASTEXITCODE -ne 0) { Write-Error "❌ Manifest validation failed (exit $LASTEXITCODE)"; exit 1 }
           Write-Host "✅ Manifest is valid."
 
       # ============================================================
-      # 10) تنظيف شامل قبل البناء
+      # 10) تنظيف شامل قبل البناء (بدون حذف pubspec.lock)
       # ============================================================
       - name: Clean build directory
         shell: pwsh
         run: |
           if (Test-Path build) { Remove-Item -Recurse -Force build }
           if (Test-Path .dart_tool) { Remove-Item -Recurse -Force .dart_tool }
-          if (Test-Path pubspec.lock) { Remove-Item -Force pubspec.lock }
+          # ⚠️ لا نحذف pubspec.lock — نحافظ على الإصدارات المقفلة
           if (Test-Path "windows/flutter/ephemeral") { Remove-Item -Recurse -Force "windows/flutter/ephemeral" }
-          Write-Host "✅ build, .dart_tool, pubspec.lock, windows/flutter/ephemeral cleaned."
+          Write-Host "✅ build, .dart_tool, windows/flutter/ephemeral cleaned (pubspec.lock preserved)."
 
       # ============================================================
       # 11) إعادة pub get بعد التنظيف
@@ -312,21 +341,17 @@ jobs:
 
           if ($hasRelative -and $hasPackage) {
             Write-Error "❌ MIXED import styles detected! This creates duplicate VpnBridge types."
-            Write-Error "   Relative: $($hasRelative -join ' | ')"
-            Write-Error "   Package:  $($hasPackage -join ' | ')"
             exit 1
           }
           Write-Host "✅ Import styles are consistent."
 
       # ============================================================
       # 11.6) dart analyze دقيق على ملفات الجسور
-      #       يستخدم dart.bat من FLUTTER_ROOT مباشرة
       # ============================================================
       - name: Precise dart analyze on bridge files
         shell: pwsh
         if: always()
         run: |
-          # --- تحديد مسار dart بشكل صريح ---
           $dartExe = $null
           if ($env:FLUTTER_ROOT) {
             foreach ($name in @("dart.bat", "dart.exe", "dart")) {
@@ -339,15 +364,10 @@ jobs:
             if ($cmd) { $dartExe = $cmd.Source }
           }
           if (-not $dartExe) {
-            Write-Warning "⚠️ dart not found — skipping precise analyze (flutter analyze in next step will cover it)."
+            Write-Warning "⚠️ dart not found — skipping precise analyze."
             exit 0
           }
           Write-Host "Using dart: $dartExe"
-          & $dartExe --version
-          if ($LASTEXITCODE -ne 0) {
-            Write-Warning "⚠️ dart --version failed — skipping precise analyze."
-            exit 0
-          }
 
           $files = @(
             "lib/services/vpn_bridge.dart",
@@ -358,52 +378,28 @@ jobs:
           $failed = $false
           foreach ($f in $files) {
             if (Test-Path $f) {
-              Write-Host ""
-              Write-Host "=== dart analyze $f ==="
               & $dartExe analyze $f
               if ($LASTEXITCODE -ne 0) { $failed = $true }
-            } else {
-              Write-Warning "Missing file: $f"
             }
           }
-          if ($failed) {
-            Write-Host "❌ At least one bridge file has analysis errors."
-            exit 1
-          }
+          if ($failed) { exit 1 }
           Write-Host "✅ All bridge files analyze cleanly."
 
       # ============================================================
-      # 11.6.5) Capture full flutter analyze output (diagnostics)
+      # 11.6.5) Capture full flutter analyze output
       # ============================================================
       - name: Capture full flutter analyze output
         shell: pwsh
         continue-on-error: true
         run: |
           $log = "flutter_analyze_full.log"
-          Write-Host "=== flutter analyze lib (full) ==="
           flutter analyze lib 2>&1 | Tee-Object -FilePath $log
           $code = $LASTEXITCODE
-          Write-Host ""
-          Write-Host "=== EXIT CODE: $code ==="
-          Write-Host ""
-          Write-Host "=== Extracted ERRORS only ==="
           Select-String -Path $log -Pattern '^\s*error\s+•' | ForEach-Object { Write-Host $_.Line }
-          Write-Host ""
-          Write-Host "=== Extracted WARNINGS only ==="
-          Select-String -Path $log -Pattern '^\s*warning\s+•' | ForEach-Object { Write-Host $_.Line }
-          Write-Host ""
-          Write-Host "=== Any 'undefined' / 'missing' / 'not defined' lines ==="
-          Select-String -Path $log -Pattern 'undefined|missing|isn''t defined|not defined|must be exhaustive|can''t be assigned|not a subtype' |
-            ForEach-Object { Write-Host $_.Line }
-          if ($code -ne 0) {
-            Write-Host ""
-            Write-Host "❌ analyze exited with $code — full log saved to $log"
-          } else {
-            Write-Host "✅ analyze clean."
-          }
+          if ($code -ne 0) { Write-Host "❌ analyze exited with $code" }
 
       # ============================================================
-      # 11.6.6) Upload analyze log as artifact
+      # 11.6.6) Upload analyze log
       # ============================================================
       - name: Upload flutter analyze log
         if: always()
@@ -429,40 +425,25 @@ jobs:
             "lib/app.dart"
           )
           foreach ($f in $files) {
-            Write-Host ""
             Write-Host "=== $f ==="
             if (Test-Path $f) { Get-Content $f } else { Write-Warning "MISSING: $f" }
           }
 
       # ============================================================
-      # 11.7) flutter analyze — يفشل مبكرًا بأخطاء واضحة
+      # 11.7) flutter analyze — fail fast
       # ============================================================
       - name: Static analysis (fail fast with precise errors)
         shell: pwsh
         run: |
-          Write-Host "=== flutter analyze (lib only) ==="
           flutter analyze lib --no-fatal-infos --no-fatal-warnings
           if ($LASTEXITCODE -ne 0) {
-            Write-Host ""
-            Write-Host "=================================================="
-            Write-Host "❌ STATIC ANALYSIS FAILED — see errors above"
-            Write-Host "=================================================="
-            Write-Host ""
-            Write-Host "Common causes of G76B49859 (missing implementations):"
-            Write-Host "  • A method in vpn_bridge.dart has no default body"
-            Write-Host "    and is not implemented in one of the bridges."
-            Write-Host "  • An import path differs between files"
-            Write-Host "    (relative vs package:), creating two VpnBridge types."
-            Write-Host "  • A new abstract method was added to VpnBridge"
-            Write-Host "    but not yet implemented in all bridges."
-            Write-Host ""
-            Write-Host "Run locally: flutter analyze lib/services/"
+            Write-Host "❌ STATIC ANALYSIS FAILED"
             exit 1
           }
           Write-Host "✅ Static analysis passed."
 
       # ============================================================
-      # 12) بناء Release مع التقاط السجل الكامل
+      # 12) بناء Release
       # ============================================================
       - name: Build Windows Release (capture full log)
         shell: pwsh
@@ -473,22 +454,14 @@ jobs:
           flutter build windows --release 2>&1 | Tee-Object -FilePath $log
           $exit = $LASTEXITCODE
           if ($exit -ne 0) {
-            Write-Host ""
-            Write-Host "=================================================="
-            Write-Host "❌ BUILD FAILED (exit $exit)"
-            Write-Host "=================================================="
-            Write-Host ""
-            Write-Host "=== Extracted Dart compiler errors ==="
             Select-String -Path $log -Pattern 'error\s+[A-Z0-9]+:|\.dart\(\d+,\d+\): error' |
               ForEach-Object { Write-Host $_.Line }
-            Write-Host ""
-            Write-Host "Full log saved to: $log"
             exit $exit
           }
           Write-Host "✅ Build succeeded."
 
       # ============================================================
-      # 13) تضمين manifest في EXE (post-build)
+      # 13) تضمين manifest في EXE
       # ============================================================
       - name: Embed manifest into EXE
         shell: pwsh
@@ -496,23 +469,16 @@ jobs:
           $exe = Get-ChildItem "build\windows\x64\runner\Release" -Filter "*.exe" -ErrorAction SilentlyContinue |
                  Where-Object { $_.Name -notmatch '^flutter_windows' } |
                  Select-Object -First 1
-          if (-not $exe) {
-            Write-Error "❌ No EXE found in build\windows\x64\runner\Release"
-            Get-ChildItem "build\windows\x64\runner\Release" -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.FullName }
-            exit 1
-          }
+          if (-not $exe) { Write-Error "❌ No EXE found"; exit 1 }
           Write-Host "Target EXE: $($exe.FullName)"
 
           $mt = $env:MT_EXE
-          if (-not $mt -or -not (Test-Path $mt)) { Write-Error "❌ MT_EXE not set or file missing: $mt"; exit 1 }
-          Write-Host "Using mt.exe: $mt"
-
           & $mt -manifest "windows\runner\runner.exe.manifest" -outputresource:"$($exe.FullName);#1"
-          if ($LASTEXITCODE -ne 0) { Write-Error "❌ mt.exe failed (exit $LASTEXITCODE)"; exit 1 }
-          Write-Host "✅ Manifest embedded into EXE."
+          if ($LASTEXITCODE -ne 0) { Write-Error "❌ mt.exe failed"; exit 1 }
+          Write-Host "✅ Manifest embedded."
 
       # ============================================================
-      # 14) التحقق من manifest داخل EXE
+      # 14) التحقق من manifest في EXE
       # ============================================================
       - name: Verify manifest in EXE
         shell: pwsh
@@ -520,76 +486,87 @@ jobs:
           $exe = Get-ChildItem "build\windows\x64\runner\Release" -Filter "*.exe" -ErrorAction SilentlyContinue |
                  Where-Object { $_.Name -notmatch '^flutter_windows' } |
                  Select-Object -First 1
-          if (-not $exe) { Write-Error "❌ EXE not found"; exit 1 }
-
           $mt = $env:MT_EXE
-          if (-not $mt -or -not (Test-Path $mt)) { Write-Error "❌ MT_EXE not set"; exit 1 }
-
           & $mt -inputresource:"$($exe.FullName);#1" -out:extracted.manifest
-          if ($LASTEXITCODE -ne 0) { Write-Error "❌ Failed to extract manifest (exit $LASTEXITCODE)"; exit 1 }
-
-          Write-Host "--- Extracted manifest from EXE ---"
-          Get-Content extracted.manifest -Raw
-
           if ((Get-Content extracted.manifest -Raw) -notmatch 'requireAdministrator') {
-            Write-Error "❌ requireAdministrator NOT found in embedded manifest!"
+            Write-Error "❌ requireAdministrator NOT found!"
             exit 1
           }
           Write-Host "✅ requireAdministrator confirmed."
 
       # ============================================================
-      # 14.1) توقيع EXE بعد تضمين manifest
+      # ✅ جديد: 14.1) توقيع **كل** EXE و DLL في مجلد Release
       # ============================================================
-      - name: Sign EXE (signtool)
+      - name: Sign ALL EXE and DLL files
         if: env.SIGNING_ENABLED == 'true'
         shell: pwsh
         env:
           SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
         run: |
-          $exe = Get-ChildItem "build\windows\x64\runner\Release" -Filter "*.exe" -ErrorAction SilentlyContinue |
-                 Where-Object { $_.Name -notmatch '^flutter_windows' } |
-                 Select-Object -First 1
-          if (-not $exe) { Write-Error "❌ No EXE found to sign"; exit 1 }
-          Write-Host "Signing EXE: $($exe.FullName)"
+          $buildPath = "build\windows\x64\runner\Release"
+          $files = Get-ChildItem -Path $buildPath -Recurse -File |
+                   Where-Object { $_.Extension -in '.exe', '.dll' }
+          if (-not $files -or $files.Count -eq 0) { Write-Error "❌ No EXE/DLL found"; exit 1 }
+          Write-Host "Found $($files.Count) file(s) to sign."
 
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
                       Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
                       Sort-Object FullName -Descending |
                       Select-Object -First 1
           if (-not $signtool) { Write-Error "❌ signtool.exe not found"; exit 1 }
-          Write-Host "Using signtool: $($signtool.FullName)"
 
-          & $signtool.FullName sign `
-            /fd SHA256 `
-            /td SHA256 `
-            /tr http://timestamp.digicert.com `
-            /f "$env:SIGNING_PFX_PATH" `
-            /p "$env:SIGNING_PFX_PASSWORD" `
-            /d "Your App Name" `
-            "$($exe.FullName)"
-
-          if ($LASTEXITCODE -ne 0) { Write-Error "❌ signtool failed (exit $LASTEXITCODE)"; exit 1 }
-          Write-Host "✅ EXE signed."
+          $failed = @()
+          foreach ($f in $files) {
+            Write-Host "Signing: $($f.Name)"
+            & $signtool.FullName sign `
+              /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com `
+              /f "$env:SIGNING_PFX_PATH" /p "$env:SIGNING_PFX_PASSWORD" `
+              /d "Your App Name" `
+              "$($f.FullName)"
+            if ($LASTEXITCODE -ne 0) { $failed += $f.Name }
+            else { Write-Host "✅ Signed: $($f.Name)" }
+          }
+          if ($failed.Count -gt 0) { Write-Error "❌ Failed: $($failed -join ', ')"; exit 1 }
+          Write-Host "✅ All files signed."
 
       # ============================================================
-      # 14.2) التحقق من التوقيع
+      # ✅ جديد: 14.2) التحقق من توقيع كل الملفات
       # ============================================================
-      - name: Verify EXE signature
+      - name: Verify ALL signatures
         if: env.SIGNING_ENABLED == 'true'
         shell: pwsh
         run: |
-          $exe = Get-ChildItem "build\windows\x64\runner\Release" -Filter "*.exe" -ErrorAction SilentlyContinue |
-                 Where-Object { $_.Name -notmatch '^flutter_windows' } |
-                 Select-Object -First 1
+          $buildPath = "build\windows\x64\runner\Release"
+          $files = Get-ChildItem -Path $buildPath -Recurse -File |
+                   Where-Object { $_.Extension -in '.exe', '.dll' }
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
                       Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
                       Sort-Object FullName -Descending |
                       Select-Object -First 1
-          & $signtool.FullName verify /pa /v "$($exe.FullName)"
-          if ($LASTEXITCODE -ne 0) {
-            Write-Warning "⚠️ Signature verification failed (normal for self-signed without trusted root)"
-          } else {
-            Write-Host "✅ Signature verified."
+
+          $failed = @()
+          foreach ($f in $files) {
+            & $signtool.FullName verify /pa /v $f.FullName
+            if ($LASTEXITCODE -ne 0) { $failed += $f.Name; Write-Host "❌ $($f.Name)" }
+            else { Write-Host "✅ $($f.Name)" }
+          }
+          if ($failed.Count -gt 0) { Write-Error "❌ Verification failed: $($failed -join ', ')"; exit 1 }
+          Write-Host "✅ All signatures verified."
+
+      # ============================================================
+      # ✅ جديد: 14.3) تشخيص — مقارنة حجم البناء
+      # ============================================================
+      - name: Diagnostic — build folder size breakdown
+        shell: pwsh
+        if: always()
+        run: |
+          $buildPath = "build\windows\x64\runner\Release"
+          $files = Get-ChildItem -Path $buildPath -Recurse -File
+          Write-Host "=== Build folder breakdown ==="
+          Write-Host "Total files: $($files.Count)"
+          Write-Host "Total size:  $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB, 2)) MB"
+          $files | Group-Object Extension | Sort-Object Count -Descending | ForEach-Object {
+            Write-Host "  $($_.Name): $($_.Count) files, $([math]::Round(($_.Group | Measure-Object Length -Sum).Sum / 1MB, 2)) MB"
           }
 
       # ============================================================
@@ -611,7 +588,7 @@ jobs:
           retention-days: 7
 
       # ============================================================
-      # 16) رفع raw build
+      # 16) رفع raw build (موقّع بالكامل الآن)
       # ============================================================
       - name: Upload raw Windows build
         uses: actions/upload-artifact@v4
@@ -638,7 +615,7 @@ jobs:
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { Write-Error "❌ ISCC.exe not found"; exit 1 }
           & $iscc "installer.iss"
-          if ($LASTEXITCODE -ne 0) { Write-Error "❌ ISCC failed (exit $LASTEXITCODE)"; exit 1 }
+          if ($LASTEXITCODE -ne 0) { Write-Error "❌ ISCC failed"; exit 1 }
 
       # ============================================================
       # 17.1) توقيع ملف المثبّت النهائي
@@ -652,7 +629,6 @@ jobs:
           $installer = Get-ChildItem "build\installer" -Filter "*.exe" -ErrorAction SilentlyContinue |
                        Select-Object -First 1
           if (-not $installer) { Write-Error "❌ Installer EXE not found"; exit 1 }
-          Write-Host "Signing installer: $($installer.FullName)"
 
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
                       Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
@@ -660,16 +636,28 @@ jobs:
                       Select-Object -First 1
 
           & $signtool.FullName sign `
-            /fd SHA256 `
-            /td SHA256 `
-            /tr http://timestamp.digicert.com `
-            /f "$env:SIGNING_PFX_PATH" `
-            /p "$env:SIGNING_PFX_PASSWORD" `
+            /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com `
+            /f "$env:SIGNING_PFX_PATH" /p "$env:SIGNING_PFX_PASSWORD" `
             /d "Your App Installer" `
             "$($installer.FullName)"
 
-          if ($LASTEXITCODE -ne 0) { Write-Error "❌ signtool failed on installer (exit $LASTEXITCODE)"; exit 1 }
+          if ($LASTEXITCODE -ne 0) { Write-Error "❌ signtool failed on installer"; exit 1 }
           Write-Host "✅ Installer signed."
+
+      # ============================================================
+      # 17.2) التحقق من توقيع المثبّت
+      # ============================================================
+      - name: Verify installer signature
+        if: env.SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem "build\installer" -Filter "*.exe" | Select-Object -First 1
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+                      Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+                      Sort-Object FullName -Descending | Select-Object -First 1
+          & $signtool.FullName verify /pa /v $installer.FullName
+          if ($LASTEXITCODE -ne 0) { Write-Warning "⚠️ Installer verification failed" }
+          else { Write-Host "✅ Installer verified." }
 
       # ============================================================
       # 18) رفع Single EXE
@@ -691,7 +679,7 @@ jobs:
         run: |
           if ($env:SIGNING_PFX_PATH -and (Test-Path $env:SIGNING_PFX_PATH)) {
             Remove-Item -Force $env:SIGNING_PFX_PATH
-            Write-Host "🧹 Removed $env:SIGNING_PFX_PATH"
+            Write-Host "🧹 Removed PFX"
           }
           Get-ChildItem -Path $env:RUNNER_TEMP -Filter "signing*.pfx" -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
