@@ -15,10 +15,6 @@ jobs:
 
       # ============================================================
       # 0) التحقق من شهادة التوقيع وفكّها (خطوة واحدة)
-      #    - تفحص وجود السر
-      #    - تفك Base64 → PFX
-      #    - تتحقق من الصلاحية و EKU
-      #    - تحدد SIGNING_ENABLED / SIGNING_STATUS
       # ============================================================
       - name: Verify & decode signing certificate
         shell: pwsh
@@ -92,7 +88,6 @@ jobs:
 
       # ============================================================
       # 0.1) بوابة اختيارية: منع البناء غير الموقّع على main
-      #      (علّقها إن كنت تريد السماح بالبناء غير الموقّع على main)
       # ============================================================
       - name: Require signing on main
         if: github.ref == 'refs/heads/main' && env.SIGNING_ENABLED != 'true'
@@ -129,6 +124,38 @@ jobs:
           flutter-version: '3.27.0'
           channel: 'stable'
           cache: false
+
+      # ============================================================
+      # 3.1) التشخيص: التحقق من توفر flutter و dart
+      # ============================================================
+      - name: Diagnostic — dart/flutter availability
+        shell: pwsh
+        if: always()
+        run: |
+          Write-Host "=== Environment check ==="
+          Write-Host "FLUTTER_ROOT = $env:FLUTTER_ROOT"
+          Write-Host ""
+          Write-Host "=== PATH entries containing flutter/dart ==="
+          ($env:PATH -split ';') | Where-Object { $_ -match 'flutter|dart' } | ForEach-Object { Write-Host "  $_" }
+          Write-Host ""
+          Write-Host "=== Get-Command flutter ==="
+          Get-Command flutter -ErrorAction SilentlyContinue | Format-List Name,Source,Version
+          Write-Host "=== Get-Command dart ==="
+          Get-Command dart -ErrorAction SilentlyContinue | Format-List Name,Source,Version
+          Write-Host ""
+          if ($env:FLUTTER_ROOT) {
+            $bin = Join-Path $env:FLUTTER_ROOT "bin"
+            Write-Host "=== Contents of $bin (dart* / flutter*) ==="
+            if (Test-Path $bin) {
+              Get-ChildItem $bin -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '^(dart|flutter)' } |
+                ForEach-Object { Write-Host "  $($_.FullName)" }
+            } else {
+              Write-Warning "FLUTTER_ROOT\bin does not exist: $bin"
+            }
+          } else {
+            Write-Warning "FLUTTER_ROOT is not set!"
+          }
 
       # ============================================================
       # 4) flutter clean — قبل أي شيء آخر
@@ -293,11 +320,35 @@ jobs:
 
       # ============================================================
       # 11.6) dart analyze دقيق على ملفات الجسور
+      #       يستخدم dart.bat من FLUTTER_ROOT مباشرة
       # ============================================================
       - name: Precise dart analyze on bridge files
         shell: pwsh
         if: always()
         run: |
+          # --- تحديد مسار dart بشكل صريح ---
+          $dartExe = $null
+          if ($env:FLUTTER_ROOT) {
+            foreach ($name in @("dart.bat", "dart.exe", "dart")) {
+              $candidate = Join-Path (Join-Path $env:FLUTTER_ROOT "bin") $name
+              if (Test-Path $candidate) { $dartExe = $candidate; break }
+            }
+          }
+          if (-not $dartExe) {
+            $cmd = Get-Command dart -ErrorAction SilentlyContinue
+            if ($cmd) { $dartExe = $cmd.Source }
+          }
+          if (-not $dartExe) {
+            Write-Warning "⚠️ dart not found — skipping precise analyze (flutter analyze in next step will cover it)."
+            exit 0
+          }
+          Write-Host "Using dart: $dartExe"
+          & $dartExe --version
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "⚠️ dart --version failed — skipping precise analyze."
+            exit 0
+          }
+
           $files = @(
             "lib/services/vpn_bridge.dart",
             "lib/services/vpn_bridge_android.dart",
@@ -309,7 +360,7 @@ jobs:
             if (Test-Path $f) {
               Write-Host ""
               Write-Host "=== dart analyze $f ==="
-              dart analyze $f
+              & $dartExe analyze $f
               if ($LASTEXITCODE -ne 0) { $failed = $true }
             } else {
               Write-Warning "Missing file: $f"
