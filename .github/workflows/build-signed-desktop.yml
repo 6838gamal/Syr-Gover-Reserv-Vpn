@@ -35,36 +35,50 @@ jobs:
         uses: actions/checkout@v4
 
       # ============================================================
-      # 2) ✅ إصلاح: تثبيت unzip قبل Flutter
+      # 2) ✅ استخدام pubspec_desktop.yaml (مهم!)
       # ============================================================
-      - name: Install unzip (required by flutter-action on Windows)
+      - name: Use pubspec_desktop.yaml
         shell: pwsh
         run: |
-          Write-Host "Installing unzip..."
+          if (-not (Test-Path "pubspec_desktop.yaml")) {
+            Write-Error "pubspec_desktop.yaml not found!"
+            exit 1
+          }
+          
+          # حفظ الأصل للمقارنة
+          if (Test-Path "pubspec.yaml") {
+            Copy-Item "pubspec.yaml" "pubspec_original.bak" -Force
+            Write-Host "Original pubspec.yaml backed up"
+          }
+          
+          # تبديل
+          Copy-Item "pubspec_desktop.yaml" "pubspec.yaml" -Force
+          
+          Write-Host "=== Active pubspec.yaml ==="
+          Get-Content pubspec.yaml
+
+      # ============================================================
+      # 3) ✅ تثبيت unzip قبل Flutter
+      # ============================================================
+      - name: Install unzip (required by flutter-action)
+        shell: pwsh
+        run: |
           choco install unzip -y --no-progress
           
-          # التحقق
           $unzip = Get-Command unzip -ErrorAction SilentlyContinue
           if (-not $unzip) {
-            Write-Host "choco failed, trying alternative..."
-            # نسخ من Git for Windows
             $gitUnzip = "C:\Program Files\Git\usr\bin\unzip.exe"
             if (Test-Path $gitUnzip) {
               Copy-Item $gitUnzip "C:\Windows\System32\unzip.exe" -Force
-              Write-Host "Copied from Git: $gitUnzip"
             } else {
-              Write-Error "Could not install unzip"
-              exit 1
+              Write-Error "Could not install unzip"; exit 1
             }
           }
-          
-          Write-Host "Verifying unzip..."
-          unzip -v
-          if ($LASTEXITCODE -ne 0) { Write-Error "unzip not working"; exit 1 }
+          unzip -v | Select-Object -First 1
           Write-Host "✅ unzip ready"
 
       # ============================================================
-      # 3) فكّ الشهادة والتحقق منها
+      # 4) فكّ الشهادة
       # ============================================================
       - name: Decode signing certificate
         shell: pwsh
@@ -89,34 +103,19 @@ jobs:
           $publisher = ($cert.Subject -split ',')[0] -replace '^CN=', ''
 
           Write-Host "Certificate loaded:"
-          Write-Host "  Subject   : $($cert.Subject)"
           Write-Host "  Publisher : $publisher"
           Write-Host "  Expires   : $($cert.NotAfter)"
-          Write-Host "  Thumbprint: $($cert.Thumbprint)"
 
           if ($cert.NotAfter -lt (Get-Date)) {
-            Write-Error "Certificate expired on $($cert.NotAfter)"; exit 1
+            Write-Error "Certificate expired"; exit 1
           }
 
           "PFX_PATH=$pfxPath"                                      | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           "CERT_PUBLISHER=$publisher"                              | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "CERT_THUMB=$($cert.Thumbprint)"                         | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           "CERT_EXPIRES=$($cert.NotAfter.ToString('yyyy-MM-dd'))"  | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
-          $summary = @(
-            '### Code Signing Certificate'
-            ''
-            '| Field | Value |'
-            '|-------|-------|'
-            "| Publisher | **$publisher** |"
-            "| Subject | $($cert.Subject) |"
-            "| Expires | $($cert.NotAfter.ToString('yyyy-MM-dd')) |"
-            "| Thumbprint | $($cert.Thumbprint) |"
-          )
-          ($summary -join "`n") | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
-
       # ============================================================
-      # 4) تثبيت الشهادة في store
+      # 5) تثبيت الشهادة في store
       # ============================================================
       - name: Install certificate in store
         shell: pwsh
@@ -133,10 +132,8 @@ jobs:
           Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
           Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\LocalMachine\TrustedPublisher" | Out-Null
 
-          Write-Host "Certificate installed in Root + TrustedPublisher"
-
       # ============================================================
-      # 5) Setup tools
+      # 6) Setup tools
       # ============================================================
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
@@ -156,16 +153,30 @@ jobs:
         run: choco install innosetup -y --no-progress
 
       # ============================================================
-      # 6) Dependencies
+      # 7) Dependencies (من pubspec_desktop.yaml)
       # ============================================================
       - name: Flutter pub get
         run: flutter pub get
 
+      # ============================================================
+      # 8) Analyze
+      # ============================================================
       - name: Flutter analyze
-        run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
+        shell: pwsh
+        run: |
+          $log = "flutter_analyze.log"
+          flutter analyze lib --no-fatal-infos --no-fatal-warnings 2>&1 |
+            Tee-Object -FilePath $log
+          
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "❌ Analyze failed:"
+            Select-String -Path $log -Pattern '^\s*error' | ForEach-Object { Write-Host $_.Line }
+            exit 1
+          }
+          Write-Host "✅ Analyze passed"
 
       # ============================================================
-      # 7) Build Flutter Windows
+      # 9) Build Windows
       # ============================================================
       - name: Build Windows Release
         shell: pwsh
@@ -180,7 +191,7 @@ jobs:
           Write-Host "Build succeeded"
 
       # ============================================================
-      # 8) تحديث manifest + تضمينه
+      # 10) تحديث manifest
       # ============================================================
       - name: Update manifest with publisher
         shell: pwsh
@@ -191,9 +202,6 @@ jobs:
             $content = $content -replace 'name="CompanyName"[^>]*value="[^"]*"',
                 "name=`"CompanyName`" value=`"$env:APP_COMPANY`""
             Set-Content -Path $manifest -Value $content -Encoding UTF8 -NoNewline
-            Write-Host "Manifest updated"
-          } else {
-            Write-Host "Manifest not found — skipping"
           }
 
       - name: Embed manifest into EXE
@@ -213,10 +221,9 @@ jobs:
           & $mt.FullName -manifest "windows\runner\runner.exe.manifest" `
               -outputresource:"$($exe.FullName);#1"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Write-Host "Manifest embedded into $($exe.Name)"
 
       # ============================================================
-      # 9) توقيع كل EXE و DLL
+      # 11) توقيع كل EXE و DLL
       # ============================================================
       - name: Sign all EXE and DLL files
         shell: pwsh
@@ -233,9 +240,7 @@ jobs:
 
           if ($files.Count -eq 0) { Write-Error "No EXE/DLL found"; exit 1 }
 
-          Write-Host "Signing $($files.Count) file(s)..."
           $failed = @()
-
           foreach ($f in $files) {
             & $signtool.FullName sign `
               /fd SHA256 /td SHA256 `
@@ -243,21 +248,15 @@ jobs:
               /f "$env:PFX_PATH" /p "$env:PFX_PASS" `
               /d "$env:APP_DISPLAY_NAME" `
               "$($f.FullName)"
-
-            if ($LASTEXITCODE -ne 0) {
-              Write-Warning "Failed: $($f.Name)"; $failed += $f.Name
-            } else {
-              Write-Host "Signed: $($f.Name)"
-            }
+            if ($LASTEXITCODE -ne 0) { $failed += $f.Name }
           }
-
           if ($failed.Count -gt 0) {
-            Write-Error "Signing failed for: $($failed -join ', ')"; exit 1
+            Write-Error "Signing failed: $($failed -join ', ')"; exit 1
           }
-          Write-Host "All files signed successfully"
+          Write-Host "✅ Signed $($files.Count) files"
 
       # ============================================================
-      # 10) التحقق من التوقيع
+      # 12) Verify
       # ============================================================
       - name: Verify signatures
         shell: pwsh
@@ -265,36 +264,25 @@ jobs:
           $exe = Get-ChildItem "build\windows\x64\runner\Release" -Filter "*.exe" |
                  Where-Object { $_.Name -notmatch '^flutter_windows' } |
                  Select-Object -First 1
-
           $sig = Get-AuthenticodeSignature $exe.FullName
           $publisher = if ($sig.SignerCertificate) {
             $sig.SignerCertificate.GetNameInfo('SimpleName', $false)
           } else { 'N/A' }
-
-          Write-Host "Signature:"
-          Write-Host "  File      : $($exe.Name)"
-          Write-Host "  Status    : $($sig.Status)"
-          Write-Host "  Publisher : $publisher"
-          Write-Host "  Timestamp : $($sig.TimeStamperCertificate.NotAfter)"
+          
+          Write-Host "Publisher: $publisher"
+          Write-Host "Status   : $($sig.Status)"
 
           $summary = @(
-            '### Signature Verification'
+            '### Signature'
             ''
-            '| Field | Value |'
-            '|-------|-------|'
-            "| File | $($exe.Name) |"
-            "| Status | $($sig.Status) |"
             "| Publisher | **$publisher** |"
-            "| Timestamp | $($sig.TimeStamperCertificate.NotAfter) |"
+            "| Status | $($sig.Status) |"
+            "| File | $($exe.Name) |"
           )
           ($summary -join "`n") | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
-          if ($sig.Status -ne 'Valid') {
-            Write-Warning "Status: $($sig.Status) (expected for self-signed)"
-          }
-
       # ============================================================
-      # 11) إنشاء installer.iss
+      # 13) Generate installer.iss
       # ============================================================
       - name: Generate installer.iss
         shell: pwsh
@@ -308,9 +296,6 @@ jobs:
             "AppName=$env:APP_DISPLAY_NAME"
             "AppVersion=$env:APP_VERSION"
             "AppPublisher=$publisher"
-            "AppPublisherURL=https://github.com/${{ github.repository }}"
-            "AppSupportURL=https://github.com/${{ github.repository }}/issues"
-            "AppUpdatesURL=https://github.com/${{ github.repository }}/releases"
             "DefaultDirName={autopf}\$env:APP_DISPLAY_NAME"
             "DefaultGroupName=$env:APP_DISPLAY_NAME"
             'OutputDir=build\installer'
@@ -324,7 +309,6 @@ jobs:
             "UninstallDisplayName=$env:APP_DISPLAY_NAME"
             "UninstallDisplayIcon={app}\$env:APP_DISPLAY_NAME.exe"
             "VersionInfoCompany=$publisher"
-            "VersionInfoDescription=$env:APP_DISPLAY_NAME Installer"
             "VersionInfoProductName=$env:APP_DISPLAY_NAME"
             "VersionInfoProductVersion=$env:APP_VERSION"
             "VersionInfoVersion=$env:APP_VERSION"
@@ -342,21 +326,15 @@ jobs:
             ''
             '[Icons]'
             "Name: `"{group}\$env:APP_DISPLAY_NAME`"; Filename: `"{app}\$env:APP_DISPLAY_NAME.exe`""
-            "Name: `"{group}\Uninstall $env:APP_DISPLAY_NAME`"; Filename: `"{uninstallexe}`""
             "Name: `"{autodesktop}\$env:APP_DISPLAY_NAME`"; Filename: `"{app}\$env:APP_DISPLAY_NAME.exe`"; Tasks: desktopicon"
             ''
             '[Run]'
             "Filename: `"{app}\$env:APP_DISPLAY_NAME.exe`"; Description: `"Launch $env:APP_DISPLAY_NAME`"; Flags: nowait postinstall skipifsilent"
-            ''
-            '[UninstallDelete]'
-            'Type: filesandordirs; Name: "{app}"'
           )
-
           ($iss -join "`n") | Set-Content -Path "installer.iss" -Encoding UTF8
-          Write-Host "installer.iss generated"
 
       # ============================================================
-      # 12) ترجمة الـ installer
+      # 14) Compile installer
       # ============================================================
       - name: Compile installer
         shell: pwsh
@@ -364,7 +342,6 @@ jobs:
           PFX_PASS: ${{ secrets.SIGNING_PFX_PASSWORD }}
         run: |
           New-Item -ItemType Directory -Force -Path "build\installer" | Out-Null
-
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { Write-Error "ISCC.exe not found"; exit 1 }
 
@@ -374,13 +351,11 @@ jobs:
                       Sort-Object FullName -Descending | Select-Object -First 1
 
           $signCmd = "`"$($signtool.FullName)`" sign /fd SHA256 /td SHA256 /tr $env:TIMESTAMP_URL /f `"$env:PFX_PATH`" /p `"$env:PFX_PASS`" `$f"
-
           & $iscc "/Ssigntool=$signCmd" "installer.iss"
           if ($LASTEXITCODE -ne 0) { Write-Error "ISCC failed"; exit 1 }
-          Write-Host "Installer compiled"
 
       # ============================================================
-      # 13) توقيع الـ installer النهائي
+      # 15) Sign final installer
       # ============================================================
       - name: Sign final installer
         shell: pwsh
@@ -389,7 +364,7 @@ jobs:
         run: |
           $installer = Get-ChildItem "build\installer" -Filter "*.exe" -ErrorAction SilentlyContinue |
                        Select-Object -First 1
-          if (-not $installer) { Write-Error "Installer EXE not found"; exit 1 }
+          if (-not $installer) { Write-Error "Installer not found"; exit 1 }
 
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" `
                       -Filter signtool.exe -Recurse |
@@ -402,35 +377,24 @@ jobs:
             /f "$env:PFX_PATH" /p "$env:PFX_PASS" `
             /d "$env:APP_DISPLAY_NAME Installer" `
             "$($installer.FullName)"
-
-          if ($LASTEXITCODE -ne 0) { Write-Error "Signing failed"; exit 1 }
-
-          $sig = Get-AuthenticodeSignature $installer.FullName
-          Write-Host "Installer signed: $($installer.Name)"
-          Write-Host "  Publisher: $($sig.SignerCertificate.GetNameInfo('SimpleName', $false))"
-          Write-Host "  Status   : $($sig.Status)"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Write-Host "✅ Installer signed"
 
       # ============================================================
-      # 14) تجميع الملفات النهائية
+      # 16) Collect release files
       # ============================================================
       - name: Collect release files
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
           Get-ChildItem "build\installer" -Filter "*.exe" | Copy-Item -Destination "release-out\"
-
+          
           $portableDir = "release-out\Portable"
           New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
           Copy-Item -Path "build\windows\x64\runner\Release\*" -Destination $portableDir -Recurse
 
-          Write-Host "Release contents:"
-          Get-ChildItem "release-out" -Recurse | ForEach-Object {
-            $size = if ($_.PSIsContainer) { '<DIR>' } else { "$([math]::Round($_.Length/1KB, 1)) KB" }
-            Write-Host "  $size`t$($_.Name)"
-          }
-
       # ============================================================
-      # 15) رفع EXE المحمول
+      # 17) Upload artifacts
       # ============================================================
       - name: Upload portable EXE
         uses: actions/upload-artifact@v4
@@ -440,9 +404,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # ============================================================
-      # 16) رفع Installer
-      # ============================================================
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
@@ -452,7 +413,7 @@ jobs:
           if-no-files-found: error
 
       # ============================================================
-      # 17) رفع السجلات عند الفشل
+      # 18) Logs on failure
       # ============================================================
       - name: Upload logs on failure
         if: failure()
@@ -461,12 +422,14 @@ jobs:
           name: build-logs
           path: |
             build_windows_full.log
+            flutter_analyze.log
+            pubspec.yaml
             installer.iss
           retention-days: 7
           if-no-files-found: ignore
 
       # ============================================================
-      # 18) إنشاء GitHub Release (عند tag)
+      # 19) GitHub Release (عند tag)
       # ============================================================
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -479,7 +442,7 @@ jobs:
           draft: false
 
       # ============================================================
-      # 19) تنظيف الشهادة
+      # 20) Cleanup
       # ============================================================
       - name: Cleanup certificate
         if: always()
@@ -490,4 +453,3 @@ jobs:
           }
           Get-ChildItem -Path $env:RUNNER_TEMP -Filter "signing*" -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
-          Write-Host "Cleanup complete"
