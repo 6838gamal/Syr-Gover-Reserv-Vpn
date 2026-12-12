@@ -72,10 +72,10 @@ jobs:
             exit 1
           }
 
-          "PFX_PATH=$pfxPath"                                  | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "CERT_PUBLISHER=$publisher"                          | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "CERT_THUMB=$($cert.Thumbprint)"                     | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "CERT_EXPIRES=$($cert.NotAfter.ToString('yyyy-MM-dd'))" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "PFX_PATH=$pfxPath"                                      | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "CERT_PUBLISHER=$publisher"                              | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "CERT_THUMB=$($cert.Thumbprint)"                         | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "CERT_EXPIRES=$($cert.NotAfter.ToString('yyyy-MM-dd'))"  | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
           $summary = @(
             '### Code Signing Certificate'
@@ -90,7 +90,7 @@ jobs:
           ($summary -join "`n") | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
       # ============================================================
-      # 3) تثبيت الشهادة في store (مطلوب لـ signtool verify)
+      # 3) تثبيت الشهادة في store (للتحقق من التوقيع)
       # ============================================================
       - name: Install certificate in store
         shell: pwsh
@@ -117,12 +117,13 @@ jobs:
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
+      # ✅ الحل: بدون flutter-version — يتجنب unzip نهائياً
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.27.0'
           channel: 'stable'
           cache: true
+          architecture: x64
 
       - name: Enable Windows desktop
         run: flutter config --enable-windows-desktop
@@ -166,7 +167,9 @@ jobs:
             $content = $content -replace 'name="CompanyName"[^>]*value="[^"]*"',
                 "name=`"CompanyName`" value=`"$env:APP_COMPANY`""
             Set-Content -Path $manifest -Value $content -Encoding UTF8 -NoNewline
-            Write-Host "Manifest updated"
+            Write-Host "Manifest updated with CompanyName=$env:APP_COMPANY"
+          } else {
+            Write-Host "Manifest not found — skipping"
           }
 
       - name: Embed manifest into EXE
@@ -281,7 +284,7 @@ jobs:
 
           $iss = @(
             '[Setup]'
-            "AppId={{8A7B4C1D-3E2F-4A5B-9C6D-7E8F9A0B1C2D}"
+            'AppId={{8A7B4C1D-3E2F-4A5B-9C6D-7E8F9A0B1C2D}'
             "AppName=$env:APP_DISPLAY_NAME"
             "AppVersion=$env:APP_VERSION"
             "AppPublisher=$publisher"
@@ -290,14 +293,14 @@ jobs:
             "AppUpdatesURL=https://github.com/${{ github.repository }}/releases"
             "DefaultDirName={autopf}\$env:APP_DISPLAY_NAME"
             "DefaultGroupName=$env:APP_DISPLAY_NAME"
-            "OutputDir=build\installer"
+            'OutputDir=build\installer'
             "OutputBaseFilename=$env:APP_DISPLAY_NAME-Setup-$env:APP_VERSION"
-            "Compression=lzma2/max"
-            "SolidCompression=yes"
-            "ArchitecturesAllowed=x64compatible"
-            "ArchitecturesInstallIn64BitMode=x64compatible"
-            "PrivilegesRequired=admin"
-            "WizardStyle=modern"
+            'Compression=lzma2/max'
+            'SolidCompression=yes'
+            'ArchitecturesAllowed=x64compatible'
+            'ArchitecturesInstallIn64BitMode=x64compatible'
+            'PrivilegesRequired=admin'
+            'WizardStyle=modern'
             "UninstallDisplayName=$env:APP_DISPLAY_NAME"
             "UninstallDisplayIcon={app}\$env:APP_DISPLAY_NAME.exe"
             "VersionInfoCompany=$publisher"
@@ -305,8 +308,8 @@ jobs:
             "VersionInfoProductName=$env:APP_DISPLAY_NAME"
             "VersionInfoProductVersion=$env:APP_VERSION"
             "VersionInfoVersion=$env:APP_VERSION"
-            "SignTool=mysigntool"
-            "SignedUninstaller=yes"
+            'SignTool=mysigntool'
+            'SignedUninstaller=yes'
             ''
             '[Languages]'
             'Name: "english"; MessagesFile: "compiler:Default.isl"'
@@ -346,7 +349,6 @@ jobs:
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { Write-Error "ISCC.exe not found"; exit 1 }
 
-          # إيجاد signtool
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" `
                       -Filter signtool.exe -Recurse |
                       Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
