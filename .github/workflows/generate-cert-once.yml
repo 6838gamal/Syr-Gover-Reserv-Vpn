@@ -30,7 +30,7 @@ on:
 jobs:
   generate:
     runs-on: windows-2022
-    
+
     steps:
       - name: Generate certificate
         shell: pwsh
@@ -43,11 +43,10 @@ jobs:
           YEARS:     ${{ github.event.inputs.years }}
         run: |
           $ErrorActionPreference = "Stop"
-          
+
           $subject = "CN=$env:FULL_NAME, O=$env:COMPANY, C=$env:COUNTRY, E=$env:EMAIL"
           Write-Host "Subject: $subject"
-          
-          # 1) توليد الشهادة
+
           $cert = New-SelfSignedCertificate `
               -Type CodeSigningCert `
               -Subject $subject `
@@ -58,29 +57,63 @@ jobs:
               -NotAfter (Get-Date).AddYears([int]$env:YEARS) `
               -KeyUsage DigitalSignature `
               -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3")
-          
-          Write-Host "✅ Certificate created"
-          Write-Host "   Subject    : $($cert.Subject)"
-          Write-Host "   Thumbprint : $($cert.Thumbprint)"
-          Write-Host "   Expires    : $($cert.NotAfter)"
-          
-          # 2) تصدير PFX
+
+          Write-Host "Certificate created"
+          Write-Host "Subject    : $($cert.Subject)"
+          Write-Host "Thumbprint : $($cert.Thumbprint)"
+          Write-Host "Expires    : $($cert.NotAfter)"
+
           $pfxPath = Join-Path $env:RUNNER_TEMP "signing.pfx"
           $securePwd = ConvertTo-SecureString -String $env:PASSWORD -Force -AsPlainText
           Export-PfxCertificate -Cert $cert -FilePath $pfxPath -Password $securePwd | Out-Null
-          
-          # 3) تصدير CER
+
           $cerPath = Join-Path $env:RUNNER_TEMP "signing.cer"
           Export-Certificate -Cert $cert -FilePath $cerPath -Type CERT | Out-Null
-          
-          # 4) تحويل إلى Base64
+
           $pfxBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($pfxPath))
           $cerBase64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($cerPath))
-          
-          # 5) حفظ في Step Summary (انسخها الآن!)
-          $summary = @"
-          # 🔐 Signing Certificate Generated Successfully
 
-          ## ⚠️ IMPORTANT — COPY THESE NOW (they won't be shown again!)
+          $lines = @(
+            '# Signing Certificate Generated Successfully'
+            ''
+            '## IMPORTANT - COPY THESE NOW (not shown again)'
+            ''
+            '### Secret 1: SIGNING_PFX_BASE64'
+            '```'
+            $pfxBase64
+            '```'
+            ''
+            '### Secret 2: SIGNING_PFX_PASSWORD'
+            '```'
+            $env:PASSWORD
+            '```'
+            ''
+            '### Secret 3 (optional): SIGNING_CER_BASE64'
+            '```'
+            $cerBase64
+            '```'
+            ''
+            '---'
+            ''
+            '## Certificate Details'
+            ''
+            '| Field | Value |'
+            '|-------|-------|'
+            "| Publisher (CN) | $($env:FULL_NAME) |"
+            "| Subject | $($cert.Subject) |"
+            "| Issuer | $($cert.Issuer) |"
+            "| Thumbprint | $($cert.Thumbprint) |"
+            "| Expires | $($cert.NotAfter.ToString('yyyy-MM-dd')) |"
+            '| Algorithm | RSA 4096 / SHA256 |'
+            ''
+            '## Next Steps'
+            ''
+            '1. Copy the 3 values above to a safe place'
+            '2. Repo -> Settings -> Secrets and variables -> Actions'
+            '3. Add SIGNING_PFX_BASE64, SIGNING_PFX_PASSWORD'
+            '4. DELETE this workflow file'
+          )
 
-          ### Secret 1: `SIGNING_PFX_BASE64`
+          ($lines -join "`n") | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+          Write-Host "Done. Open the Summary tab to copy the secrets."
