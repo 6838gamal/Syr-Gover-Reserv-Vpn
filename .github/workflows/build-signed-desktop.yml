@@ -7,18 +7,25 @@ on:
   workflow_dispatch:
     inputs:
       app_version:
-        description: 'App version (e.g. 1.0.0) — يظهر في اسم الملف فقط'
+        description: 'App version (يتجاوز المتغير إن مُلئ)'
         required: false
-        default: '1.0.0'
+        default: ''
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  # ⚠️ APP_VERSION فقط من input — الباقي يُستخلص من الشهادة
-  APP_VERSION:   "${{ github.event.inputs.app_version || '1.0.0' }}"
-  TIMESTAMP_URL: "http://timestamp.digicert.com"
+  # ══════════════════════════════════════════════════════════
+  # ✅ كل القيم من GitHub Variables
+  # ══════════════════════════════════════════════════════════
+  APP_PUBLISHER:    "${{ vars.PUBLISHER_NAME || 'Ahmed Ali' }}"
+  APP_COMPANY:      "${{ vars.COMPANY_NAME || 'AhmedVPN' }}"
+  APP_DISPLAY_NAME: "${{ vars.APP_DISPLAY_NAME || 'Syr-Gover-Reserv-Vpn' }}"
+  APP_VERSION:      "${{ github.event.inputs.app_version || vars.APP_VERSION || '1.0.0' }}"
+  APP_COUNTRY:      "${{ vars.APP_COUNTRY || 'YE' }}"
+  APP_EMAIL:        "${{ vars.APP_EMAIL || 'ahmed@example.com' }}"
+  TIMESTAMP_URL:    "http://timestamp.digicert.com"
 
 jobs:
   build:
@@ -34,9 +41,40 @@ jobs:
         uses: actions/checkout@v4
 
       # ============================================================
-      # 2) فكّ الشهادة + استخراج كل التفاصيل منها
+      # 2) عرض القيم المستخدمة (للتحقق)
       # ============================================================
-      - name: Decode certificate & extract identity
+      - name: Show config from variables
+        shell: pwsh
+        run: |
+          Write-Host "═══════════════════════════════════════════════"
+          Write-Host "  CONFIGURATION (from GitHub Variables)"
+          Write-Host "═══════════════════════════════════════════════"
+          Write-Host "  Publisher : $env:APP_PUBLISHER"
+          Write-Host "  Company   : $env:APP_COMPANY"
+          Write-Host "  App Name  : $env:APP_DISPLAY_NAME"
+          Write-Host "  Version   : $env:APP_VERSION"
+          Write-Host "  Country   : $env:APP_COUNTRY"
+          Write-Host "  Email     : $env:APP_EMAIL"
+          Write-Host "═══════════════════════════════════════════════"
+
+          $summary = @(
+            '### Configuration (from Variables)'
+            ''
+            '| Field | Value |'
+            '|-------|-------|'
+            "| Publisher | **$env:APP_PUBLISHER** |"
+            "| Company | **$env:APP_COMPANY** |"
+            "| App Name | $env:APP_DISPLAY_NAME |"
+            "| Version | $env:APP_VERSION |"
+            "| Country | $env:APP_COUNTRY |"
+            "| Email | $env:APP_EMAIL |"
+          )
+          ($summary -join "`n") | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      # ============================================================
+      # 3) فكّ الشهادة (للتوقيع فقط — ليس للاستخراج)
+      # ============================================================
+      - name: Decode signing certificate
         shell: pwsh
         env:
           PFX_B64:  ${{ secrets.SIGNING_PFX_BASE64 }}
@@ -56,80 +94,21 @@ jobs:
           $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2(
               $pfxPath, $pwd, 'Exportable')
 
-          # ══════════════════════════════════════════════════════════
-          # استخراج كل الحقول من Subject
-          # ══════════════════════════════════════════════════════════
-          # $cert.Subject = "CN=Ahmed Ali, O=AhmedVPN, C=YE, E=ahmed@example.com"
-          
-          $subjectParts = @{}
-          foreach ($part in ($cert.Subject -split ',')) {
-            $kv = $part.Trim() -split '=', 2
-            if ($kv.Count -eq 2) {
-              $subjectParts[$kv[0].Trim()] = $kv[1].Trim()
-            }
-          }
-
-          # ✅ الحقول الرئيسية
-          $publisher = $subjectParts['CN']
-          $company   = $subjectParts['O']
-          $country   = $subjectParts['C']
-          $email     = $subjectParts['E']
-          if (-not $email) { $email = $subjectParts['emailAddress'] }  # بديل
-
-          # ✅ Fallbacks (إن كانت الشهادة ناقصة)
-          if ([string]::IsNullOrWhiteSpace($publisher)) { $publisher = "Unknown Publisher" }
-          if ([string]::IsNullOrWhiteSpace($company))   { $company   = $publisher }
-          if ([string]::IsNullOrWhiteSpace($country))   { $country   = "XX" }
-
-          # ✅ اسم التطبيق = CN (مع تنظيف)
-          $appName = $publisher -replace '[\\/:*?"<>|]', ''  # تنظيف اسم الملف
-
-          Write-Host "═══════════════════════════════════════════════"
-          Write-Host "  CERTIFICATE IDENTITY (extracted automatically)"
-          Write-Host "═══════════════════════════════════════════════"
+          Write-Host "Certificate loaded:"
           Write-Host "  Subject   : $($cert.Subject)"
-          Write-Host "  Publisher : $publisher"
-          Write-Host "  Company   : $company"
-          Write-Host "  Country   : $country"
-          Write-Host "  Email     : $email"
-          Write-Host "  App Name  : $appName"
           Write-Host "  Expires   : $($cert.NotAfter)"
           Write-Host "  Thumbprint: $($cert.Thumbprint)"
-          Write-Host "═══════════════════════════════════════════════"
 
           if ($cert.NotAfter -lt (Get-Date)) {
             Write-Error "Certificate expired on $($cert.NotAfter)"; exit 1
           }
 
-          # ✅ كتابة القيم إلى GITHUB_ENV
           "PFX_PATH=$pfxPath"                                      | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "APP_PUBLISHER=$publisher"                               | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "APP_COMPANY=$company"                                   | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "APP_COUNTRY=$country"                                   | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "APP_EMAIL=$email"                                       | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          "APP_DISPLAY_NAME=$appName"                              | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           "CERT_THUMB=$($cert.Thumbprint)"                         | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
           "CERT_EXPIRES=$($cert.NotAfter.ToString('yyyy-MM-dd'))"  | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
-          # ✅ Summary
-          $summary = @(
-            '### Certificate Identity (auto-extracted)'
-            ''
-            '| Field | Value |'
-            '|-------|-------|'
-            "| **Publisher** | **$publisher** |"
-            "| **Company** | **$company** |"
-            "| **Country** | $country |"
-            "| **Email** | $email |"
-            "| **App Name** | $appName |"
-            "| Subject | $($cert.Subject) |"
-            "| Expires | $($cert.NotAfter.ToString('yyyy-MM-dd')) |"
-            "| Thumbprint | $($cert.Thumbprint) |"
-          )
-          ($summary -join "`n") | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
-
       # ============================================================
-      # 3) تثبيت الشهادة
+      # 4) تثبيت الشهادة في store
       # ============================================================
       - name: Install certificate in store
         shell: pwsh
@@ -145,7 +124,7 @@ jobs:
           Write-Host "Certificate installed"
 
       # ============================================================
-      # 4) استخدام pubspec_desktop.yaml
+      # 5) استخدام pubspec_desktop.yaml
       # ============================================================
       - name: Use pubspec_desktop.yaml
         shell: pwsh
@@ -159,7 +138,7 @@ jobs:
           Copy-Item "pubspec_desktop.yaml" "pubspec.yaml" -Force
 
       # ============================================================
-      # 5) تثبيت unzip
+      # 6) تثبيت unzip
       # ============================================================
       - name: Install unzip
         shell: pwsh
@@ -173,7 +152,7 @@ jobs:
           }
 
       # ============================================================
-      # 6) Setup tools
+      # 7) Setup tools
       # ============================================================
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
@@ -193,7 +172,7 @@ jobs:
         run: choco install innosetup -y --no-progress
 
       # ============================================================
-      # 7) Dependencies + Build
+      # 8) Dependencies + Analyze + Build
       # ============================================================
       - name: Flutter pub get
         run: flutter pub get
@@ -208,9 +187,9 @@ jobs:
         run: flutter build windows --release
 
       # ============================================================
-      # 8) تحديث manifest (Company من الشهادة)
+      # 9) تحديث manifest (Company من Variable)
       # ============================================================
-      - name: Update manifest with company from cert
+      - name: Update manifest with company
         shell: pwsh
         run: |
           $manifest = "windows/runner/runner.exe.manifest"
@@ -239,7 +218,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       # ============================================================
-      # 9) توقيع كل EXE و DLL
+      # 10) توقيع كل EXE و DLL
       # ============================================================
       - name: Sign all EXE and DLL files
         shell: pwsh
@@ -277,7 +256,7 @@ jobs:
           Write-Host "All files signed"
 
       # ============================================================
-      # 10) التحقق من التوقيع
+      # 11) Verify
       # ============================================================
       - name: Verify signatures
         shell: pwsh
@@ -297,35 +276,18 @@ jobs:
           Write-Host "  Publisher : $verifiedPublisher"
           Write-Host "  Timestamp : $($sig.TimeStamperCertificate.NotAfter)"
 
-          $summary = @(
-            '### Signature Verification'
-            ''
-            '| Field | Value |'
-            '|-------|-------|'
-            "| File | $($exe.Name) |"
-            "| Status | $($sig.Status) |"
-            "| **Publisher** | **$verifiedPublisher** |"
-            "| Timestamp | $($sig.TimeStamperCertificate.NotAfter) |"
-          )
-          ($summary -join "`n") | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
-
       # ============================================================
-      # 11) Generate installer.iss (كل شيء من الشهادة)
+      # 12) Generate installer.iss (القيم من Variables)
       # ============================================================
       - name: Generate installer.iss
         shell: pwsh
         run: |
-          # ✅ كل القيم من الشهادة مباشرة
+          $appName   = $env:APP_DISPLAY_NAME
           $publisher = $env:APP_PUBLISHER
           $company   = $env:APP_COMPANY
-          $appName   = $env:APP_DISPLAY_NAME
           $version   = $env:APP_VERSION
 
-          Write-Host "Installer identity:"
-          Write-Host "  Publisher: $publisher"
-          Write-Host "  Company  : $company"
-          Write-Host "  App Name : $appName"
-          Write-Host "  Version  : $version"
+          Write-Host "Installer: $appName by $publisher ($company) v$version"
 
           $iss = @(
             '[Setup]'
@@ -376,10 +338,9 @@ jobs:
             'Type: filesandordirs; Name: "{app}"'
           )
           ($iss -join "`n") | Set-Content -Path "installer.iss" -Encoding UTF8
-          Write-Host "installer.iss generated"
 
       # ============================================================
-      # 12) Create sign helper
+      # 13) Create sign helper
       # ============================================================
       - name: Create sign helper
         shell: pwsh
@@ -398,7 +359,7 @@ jobs:
           ($lines -join "`r`n") | Set-Content -Path "sign-helper.bat" -Encoding ASCII
 
       # ============================================================
-      # 13) Compile installer
+      # 14) Compile installer
       # ============================================================
       - name: Compile installer
         shell: pwsh
@@ -411,7 +372,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       # ============================================================
-      # 14) Sign final installer
+      # 15) Sign final installer
       # ============================================================
       - name: Sign final installer
         shell: pwsh
@@ -437,7 +398,7 @@ jobs:
           Write-Host "Installer signed by: $($sig.SignerCertificate.GetNameInfo('SimpleName', $false))"
 
       # ============================================================
-      # 15) Collect release files
+      # 16) Collect release files
       # ============================================================
       - name: Collect release files
         shell: pwsh
@@ -449,7 +410,7 @@ jobs:
           Copy-Item -Path "build\windows\x64\runner\Release\*" -Destination $portableDir -Recurse
 
       # ============================================================
-      # 16) Upload artifacts
+      # 17) Upload artifacts
       # ============================================================
       - name: Upload portable
         uses: actions/upload-artifact@v4
@@ -468,7 +429,7 @@ jobs:
           if-no-files-found: error
 
       # ============================================================
-      # 17) Logs on failure
+      # 18) Logs on failure
       # ============================================================
       - name: Upload logs on failure
         if: failure()
@@ -482,7 +443,7 @@ jobs:
           if-no-files-found: ignore
 
       # ============================================================
-      # 18) GitHub Release (عند tag)
+      # 19) GitHub Release (عند tag)
       # ============================================================
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -495,7 +456,7 @@ jobs:
           draft: false
 
       # ============================================================
-      # 19) Cleanup
+      # 20) Cleanup
       # ============================================================
       - name: Cleanup certificate
         if: always()
