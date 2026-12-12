@@ -277,6 +277,7 @@ jobs:
       # ============================================================
       - name: Verify signatures
         shell: pwsh
+        continue-on-error: true
         run: |
           $exe = Get-ChildItem "build\windows\x64\runner\Release" -Filter "*.exe" |
                  Where-Object { $_.Name -notmatch '^flutter_windows' } |
@@ -304,7 +305,6 @@ jobs:
             "| Timestamp | $($sig.TimeStamperCertificate.NotAfter) |"
           )
           ($summary -join "`n") | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
-        continue-on-error: true
 
       # ============================================================
       # 13) Generate installer.iss
@@ -367,7 +367,7 @@ jobs:
           Write-Host "installer.iss generated"
 
       # ============================================================
-      # 14) Create sign helper .bat (الحل النهائي لمشكلة ISCC)
+      # 14) Create sign helper .bat
       # ============================================================
       - name: Create sign helper script
         shell: pwsh
@@ -388,7 +388,7 @@ jobs:
           Get-Content sign-helper.bat
 
       # ============================================================
-      # 15) Compile installer (via sign helper)
+      # 15) Compile installer (بدون علامات اقتباس حول المسار)
       # ============================================================
       - name: Compile installer
         shell: pwsh
@@ -398,10 +398,12 @@ jobs:
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { Write-Error "ISCC.exe not found"; exit 1 }
 
+          # ✅ لا علامات اقتباس حول المسار (لا مسافات فيه)
           $bat = Join-Path $PWD "sign-helper.bat"
-          $sArg = "/Smysigntool=`"$bat`" `$f"
+          $sArg = "/Smysigntool=$bat `$f"
 
           Write-Host "ISCC SignTool arg: $sArg"
+          Write-Host "Bat exists: $(Test-Path $bat)"
 
           & $iscc $sArg "installer.iss"
           if ($LASTEXITCODE -ne 0) { Write-Error "ISCC failed"; exit 1 }
