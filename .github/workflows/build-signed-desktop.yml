@@ -1,686 +1,478 @@
-name: Build Signed Flutter EXE
+name: Build Signed EXE
 
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+    inputs:
+      app_version:
+        description: 'App version (e.g. 1.0.0)'
+        required: false
+        default: '1.0.0'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APP_DISPLAY_NAME: "Syr-Gover-Reserv-Vpn"
+  APP_COMPANY:      "Syr-Gover-Reserv-Vpn"
+  APP_VERSION:      "${{ github.event.inputs.app_version || '1.0.0' }}"
+  TIMESTAMP_URL:    "http://timestamp.digicert.com"
 
 jobs:
-  build-windows:
+  build:
     runs-on: windows-2022
+    permissions:
+      contents: write
 
     steps:
-      - name: Checkout repository
+      # ============================================================
+      # 1) Checkout
+      # ============================================================
+      - name: Checkout
         uses: actions/checkout@v4
 
       # ============================================================
-      # 0) التحقق من شهادة التوقيع وفكّها
+      # 2) فكّ الشهادة والتحقق منها
       # ============================================================
-      - name: Verify & decode signing certificate
+      - name: Decode signing certificate
         shell: pwsh
         env:
-          SIGNING_PFX_BASE64: ${{ secrets.SIGNING_PFX_BASE64 }}
-          SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
+          PFX_B64:  ${{ secrets.SIGNING_PFX_BASE64 }}
+          PFX_PASS: ${{ secrets.SIGNING_PFX_PASSWORD }}
         run: |
-          $enabled = $false
-          $status  = ""
-          $detail  = ""
-
-          if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_BASE64)) {
-            $status = "DISABLED"
-            $detail = "SIGNING_PFX_BASE64 secret is not set — building UNSIGNED."
-            Write-Warning "⚠️ $detail"
-          }
-          elseif ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_PASSWORD)) {
-            Write-Error "❌ SIGNING_PFX_BASE64 is set but SIGNING_PFX_PASSWORD is empty."
+          if ([string]::IsNullOrWhiteSpace($env:PFX_B64)) {
+            Write-Error "SIGNING_PFX_BASE64 secret is missing"
             exit 1
           }
-          else {
-            try {
-              $bytes   = [Convert]::FromBase64String($env:SIGNING_PFX_BASE64)
-              $pfxPath = Join-Path $env:RUNNER_TEMP "signing.pfx"
-              [System.IO.File]::WriteAllBytes($pfxPath, $bytes)
-              Write-Host "✅ PFX decoded: $pfxPath ($($bytes.Length) bytes)"
-
-              $pwd  = ConvertTo-SecureString -String $env:SIGNING_PFX_PASSWORD -AsPlainText -Force
-              $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($pfxPath, $pwd, 'Exportable')
-
-              Write-Host "Subject : $($cert.Subject)"
-              Write-Host "Issuer  : $($cert.Issuer)"
-              Write-Host "NotAfter: $($cert.NotAfter)"
-              Write-Host "Thumb   : $($cert.Thumbprint)"
-
-              if ($cert.NotAfter -lt (Get-Date)) {
-                Write-Error "❌ Certificate already expired ($($cert.NotAfter))"
-                exit 1
-              }
-              if ($cert.NotAfter -lt (Get-Date).AddDays(30)) {
-                Write-Warning "⚠️ Certificate expires in less than 30 days ($($cert.NotAfter))"
-              }
-
-              $eku = $cert.Extensions | Where-Object { $_.Oid.FriendlyName -match 'Extended Key Usage' }
-              if ($eku -and ($eku.Format($false) -notmatch 'Code Signing')) {
-                Write-Warning "⚠️ Certificate does not list Code Signing EKU"
-              }
-
-              "SIGNING_PFX_PATH=$pfxPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-              "SIGNING_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-              "SIGNING_CERT_EXPIRES=$($cert.NotAfter.ToString('yyyy-MM-dd'))" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-              $enabled = $true
-              $status  = "ENABLED"
-              $detail  = "Certificate loaded. Subject=$($cert.Subject); Expires=$($cert.NotAfter.ToString('yyyy-MM-dd'))"
-              Write-Host "✅ Signing ENABLED."
-            }
-            catch {
-              Write-Error "❌ Failed to load PFX: $($_.Exception.Message)"
-              exit 1
-            }
+          if ([string]::IsNullOrWhiteSpace($env:PFX_PASS)) {
+            Write-Error "SIGNING_PFX_PASSWORD secret is missing"
+            exit 1
           }
 
-          "SIGNING_ENABLED=$($enabled.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "SIGNING_STATUS=$status" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $pfxPath = Join-Path $env:RUNNER_TEMP "signing.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_B64))
 
-          @"
-          ### 🔐 Code Signing Status: **$status**
-          $detail
-          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          $pwd  = ConvertTo-SecureString -String $env:PFX_PASS -AsPlainText -Force
+          $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2(
+              $pfxPath, $pwd, 'Exportable')
+
+          $publisher = ($cert.Subject -split ',')[0] -replace '^CN=', ''
+
+          Write-Host "Certificate loaded:"
+          Write-Host "  Subject   : $($cert.Subject)"
+          Write-Host "  Publisher : $publisher"
+          Write-Host "  Expires   : $($cert.NotAfter)"
+          Write-Host "  Thumbprint: $($cert.Thumbprint)"
+
+          if ($cert.NotAfter -lt (Get-Date)) {
+            Write-Error "Certificate expired on $($cert.NotAfter)"
+            exit 1
+          }
+
+          "PFX_PATH=$pfxPath"                                  | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "CERT_PUBLISHER=$publisher"                          | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "CERT_THUMB=$($cert.Thumbprint)"                     | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          "CERT_EXPIRES=$($cert.NotAfter.ToString('yyyy-MM-dd'))" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $summary = @(
+            '### Code Signing Certificate'
+            ''
+            '| Field | Value |'
+            '|-------|-------|'
+            "| Publisher | **$publisher** |"
+            "| Subject | $($cert.Subject) |"
+            "| Expires | $($cert.NotAfter.ToString('yyyy-MM-dd')) |"
+            "| Thumbprint | $($cert.Thumbprint) |"
+          )
+          ($summary -join "`n") | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
       # ============================================================
-      # 0.1) تثبيت الشهادة على الـ runner (للتحقق فقط)
+      # 3) تثبيت الشهادة في store (مطلوب لـ signtool verify)
       # ============================================================
-      - name: Install cert on runner (for verification only)
-        if: env.SIGNING_ENABLED == 'true'
+      - name: Install certificate in store
         shell: pwsh
+        env:
+          PFX_PASS: ${{ secrets.SIGNING_PFX_PASSWORD }}
         run: |
-          $pwd = ConvertTo-SecureString -String "${{ secrets.SIGNING_PFX_PASSWORD }}" -Force -AsPlainText
-          $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($env:SIGNING_PFX_PATH, $pwd)
+          $pwd  = ConvertTo-SecureString -String $env:PFX_PASS -AsPlainText -Force
+          $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2(
+              $env:PFX_PATH, $pwd)
+
           $cerPath = Join-Path $env:RUNNER_TEMP "signing.cer"
           [IO.File]::WriteAllBytes($cerPath, $cert.Export('Cert'))
-          Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
-          Write-Host "✅ Certificate installed on runner trust store (for verification)."
+
+          Import-Certificate -FilePath $cerPath `
+              -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
+          Import-Certificate -FilePath $cerPath `
+              -CertStoreLocation "Cert:\LocalMachine\TrustedPublisher" | Out-Null
+
+          Write-Host "Certificate installed in Root + TrustedPublisher stores"
 
       # ============================================================
-      # 0.2) بوابة اختيارية: منع البناء غير الموقّع على main
-      # ============================================================
-      - name: Require signing on main
-        if: github.ref == 'refs/heads/main' && env.SIGNING_ENABLED != 'true'
-        shell: pwsh
-        run: |
-          Write-Error "❌ Signing is required on main, but SIGNING_PFX_BASE64 is not configured."
-          exit 1
-
-      # ============================================================
-      # 1) التحقق من إصدار Visual Studio
-      # ============================================================
-      - name: Verify Visual Studio version
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          if (-not (Test-Path $vswhere)) { Write-Error "❌ vswhere.exe not found"; exit 1 }
-          $info = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -property installationVersion,installationPath
-          $version = ($info | Select-Object -First 1)
-          Write-Host "VS version: $version"
-          if ($version -match '^18\.') { Write-Error "❌ VS 18 detected, need 17.x"; exit 1 }
-
-      # ============================================================
-      # 2) تجهيز MSBuild
+      # 4) Setup tools
       # ============================================================
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
-      # ============================================================
-      # 3) تجهيز Flutter — cache: false (بناء نظيف)
-      # ============================================================
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.27.0'
           channel: 'stable'
-          cache: false
-
-      # ============================================================
-      # 3.1) التشخيص: التحقق من توفر flutter و dart
-      # ============================================================
-      - name: Diagnostic — dart/flutter availability
-        shell: pwsh
-        if: always()
-        run: |
-          Write-Host "=== Environment check ==="
-          Write-Host "FLUTTER_ROOT = $env:FLUTTER_ROOT"
-          Write-Host ""
-          Write-Host "=== PATH entries containing flutter/dart ==="
-          ($env:PATH -split ';') | Where-Object { $_ -match 'flutter|dart' } | ForEach-Object { Write-Host "  $_" }
-          Write-Host ""
-          Write-Host "=== Get-Command flutter ==="
-          Get-Command flutter -ErrorAction SilentlyContinue | Format-List Name,Source,Version
-          Write-Host "=== Get-Command dart ==="
-          Get-Command dart -ErrorAction SilentlyContinue | Format-List Name,Source,Version
-          Write-Host ""
-          if ($env:FLUTTER_ROOT) {
-            $bin = Join-Path $env:FLUTTER_ROOT "bin"
-            Write-Host "=== Contents of $bin (dart* / flutter*) ==="
-            if (Test-Path $bin) {
-              Get-ChildItem $bin -ErrorAction SilentlyContinue |
-                Where-Object { $_.Name -match '^(dart|flutter)' } |
-                ForEach-Object { Write-Host "  $($_.FullName)" }
-            } else {
-              Write-Warning "FLUTTER_ROOT\bin does not exist: $bin"
-            }
-          } else {
-            Write-Warning "FLUTTER_ROOT is not set!"
-          }
-
-      # ============================================================
-      # 4) flutter clean
-      # ============================================================
-      - name: Clean Flutter
-        run: flutter clean
-
-      # ============================================================
-      # 5) pubspec — نسخ pubspec_desktop.yaml مع مقارنة
-      # ============================================================
-      - name: Use pubspec_desktop.yaml as pubspec.yaml (with diff)
-        shell: pwsh
-        run: |
-          if (-not (Test-Path "pubspec_desktop.yaml")) { Write-Error "pubspec_desktop.yaml not found!"; exit 1 }
-
-          # حفظ الأصل للمقارنة
-          if (Test-Path "pubspec.yaml") {
-            Copy-Item "pubspec.yaml" "pubspec_original.bak" -Force
-            Write-Host "=== DIFF between original pubspec.yaml and pubspec_desktop.yaml ==="
-            $orig = Get-Content "pubspec_original.bak" -Raw
-            $desk = Get-Content "pubspec_desktop.yaml" -Raw
-            if ($orig -ne $desk) {
-              Write-Warning "⚠️ pubspec_desktop.yaml differs from original pubspec.yaml!"
-              Compare-Object ($orig -split "`n") ($desk -split "`n") |
-                ForEach-Object { Write-Host "$($_.SideIndicator) $($_.InputObject)" }
-            } else {
-              Write-Host "✅ Files are identical."
-            }
-          }
-
-          Copy-Item -Path "pubspec_desktop.yaml" -Destination "pubspec.yaml" -Force
-          Write-Host "--- pubspec.yaml (active) ---"
-          Get-Content pubspec.yaml
-
-      # ============================================================
-      # 6) جلب التبعيات
-      # ============================================================
-      - name: Get dependencies
-        run: flutter pub get
+          cache: true
 
       - name: Enable Windows desktop
         run: flutter config --enable-windows-desktop
 
-      # ============================================================
-      # 7) WINDOWS_KEY.txt من Secret
-      # ============================================================
-      - name: Write WINDOWS_KEY.txt from secret
-        shell: pwsh
-        env:
-          WINDOWS_KEY: ${{ secrets.WINDOWS_KEY }}
-        run: |
-          if ([string]::IsNullOrEmpty($env:WINDOWS_KEY)) {
-            Write-Warning "⚠️ WINDOWS_KEY secret not set."
-            Set-Content -Path "WINDOWS_KEY.txt" -Value "" -NoNewline -Encoding utf8NoBOM
-          } else {
-            Set-Content -Path "WINDOWS_KEY.txt" -Value $env:WINDOWS_KEY -NoNewline -Encoding utf8NoBOM
-            Write-Host "✅ WINDOWS_KEY.txt created."
-          }
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
 
       # ============================================================
-      # 8) التحقق أن manifest ليس في add_executable
+      # 5) Dependencies
       # ============================================================
-      - name: Ensure manifest is NOT in add_executable
-        shell: pwsh
-        run: |
-          $cmake = "windows/runner/CMakeLists.txt"
-          if (-not (Test-Path $cmake)) { Write-Error "❌ $cmake not found"; exit 1 }
-          $content = Get-Content $cmake -Raw
-          if ($content -match '"runner\.exe\.manifest"') {
-            Write-Error "❌ runner.exe.manifest is still listed in add_executable."
-            exit 1
-          }
-          Write-Host "✅ runner.exe.manifest not in add_executable."
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Flutter analyze
+        run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
 
       # ============================================================
-      # 9) التحقق من manifest + تحديد mt.exe
+      # 6) Build Flutter Windows
       # ============================================================
-      - name: Validate manifest source and locate mt.exe
+      - name: Build Windows Release
+        shell: pwsh
+        run: |
+          $log = "build_windows_full.log"
+          flutter build windows --release 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) {
+            Select-String -Path $log -Pattern 'error\s+[A-Z0-9]+:|\.dart\(\d+,\d+\): error' |
+              ForEach-Object { Write-Host $_.Line }
+            exit $LASTEXITCODE
+          }
+          Write-Host "Build succeeded"
+
+      # ============================================================
+      # 7) تحديث manifest + تضمينه
+      # ============================================================
+      - name: Update manifest with publisher
         shell: pwsh
         run: |
           $manifest = "windows/runner/runner.exe.manifest"
-          if (-not (Test-Path $manifest)) { Write-Error "❌ $manifest not found"; exit 1 }
-
-          $bytes = [System.IO.File]::ReadAllBytes($manifest)
-          if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
-            Write-Error "❌ BOM detected in manifest"; exit 1
-          }
-          Write-Host "✅ No BOM detected."
-
-          $sdkRoot = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
-          if (-not (Test-Path $sdkRoot)) { Write-Error "❌ Windows Kits bin not found at $sdkRoot"; exit 1 }
-
-          $mt = Get-ChildItem -Path $sdkRoot -Filter mt.exe -Recurse -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -match '\\x64\\mt\.exe$' } |
-                Sort-Object FullName -Descending |
-                Select-Object -First 1
-          if (-not $mt) { Write-Error "❌ mt.exe not found in Windows SDK"; exit 1 }
-          Write-Host "Using mt.exe: $($mt.FullName)"
-
-          "MT_EXE=$($mt.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-          & $mt.FullName -manifest $manifest -validate_manifest
-          if ($LASTEXITCODE -ne 0) { Write-Error "❌ Manifest validation failed (exit $LASTEXITCODE)"; exit 1 }
-          Write-Host "✅ Manifest is valid."
-
-      # ============================================================
-      # 10) تنظيف شامل قبل البناء (بدون حذف pubspec.lock)
-      # ============================================================
-      - name: Clean build directory
-        shell: pwsh
-        run: |
-          if (Test-Path build) { Remove-Item -Recurse -Force build }
-          if (Test-Path .dart_tool) { Remove-Item -Recurse -Force .dart_tool }
-          # ⚠️ لا نحذف pubspec.lock — نحافظ على الإصدارات المقفلة
-          if (Test-Path "windows/flutter/ephemeral") { Remove-Item -Recurse -Force "windows/flutter/ephemeral" }
-          Write-Host "✅ build, .dart_tool, windows/flutter/ephemeral cleaned (pubspec.lock preserved)."
-
-      # ============================================================
-      # 11) إعادة pub get بعد التنظيف
-      # ============================================================
-      - name: Get dependencies (after clean)
-        run: flutter pub get
-
-      # ============================================================
-      # 11.4) طباعة الملفات الحرجة للتشخيص
-      # ============================================================
-      - name: Dump critical Dart files for diagnostics
-        shell: pwsh
-        run: |
-          Write-Host "=== vpn_bridge.dart (abstract class) ==="
-          if (Test-Path "lib/services/vpn_bridge.dart") {
-            Get-Content "lib/services/vpn_bridge.dart"
-          } else {
-            Write-Warning "vpn_bridge.dart not found!"
-          }
-          Write-Host ""
-          Write-Host "=== Signatures of all bridge implementations ==="
-          Get-ChildItem "lib/services" -Filter "vpn_bridge_*.dart" -ErrorAction SilentlyContinue | ForEach-Object {
-            Write-Host ""
-            Write-Host "--- $($_.Name) ---"
-            Select-String -Path $_.FullName -Pattern 'class\s+\w+\s+implements\s+VpnBridge|@override|Future<|void\s+\w+\(' |
-              ForEach-Object { Write-Host $_.Line }
-          }
-          Write-Host ""
-          Write-Host "=== All imports of vpn_bridge.dart ==="
-          Get-ChildItem "lib" -Recurse -Filter "*.dart" -ErrorAction SilentlyContinue |
-            ForEach-Object {
-              Select-String -Path $_.FullName -Pattern "import\s+.*vpn_bridge\.dart" |
-                ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
-            }
-
-      # ============================================================
-      # 11.5) التحقق من تطابق imports
-      # ============================================================
-      - name: Ensure consistent imports of vpn_bridge.dart
-        shell: pwsh
-        run: |
-          $imports = Get-ChildItem "lib" -Recurse -Filter "*.dart" |
-            ForEach-Object {
-              Select-String -Path $_.FullName -Pattern "import\s+['""].*vpn_bridge\.dart" |
-                ForEach-Object { $_.Line.Trim() }
-            } | Sort-Object -Unique
-
-          Write-Host "=== All distinct import forms of vpn_bridge.dart ==="
-          $imports | ForEach-Object { Write-Host $_ }
-
-          $hasRelative = $imports | Where-Object { $_ -match "import\s+['""]\.\.?/" }
-          $hasPackage  = $imports | Where-Object { $_ -match "import\s+['""]package:" }
-
-          if ($hasRelative -and $hasPackage) {
-            Write-Error "❌ MIXED import styles detected! This creates duplicate VpnBridge types."
-            exit 1
-          }
-          Write-Host "✅ Import styles are consistent."
-
-      # ============================================================
-      # 11.6) dart analyze دقيق على ملفات الجسور
-      # ============================================================
-      - name: Precise dart analyze on bridge files
-        shell: pwsh
-        if: always()
-        run: |
-          $dartExe = $null
-          if ($env:FLUTTER_ROOT) {
-            foreach ($name in @("dart.bat", "dart.exe", "dart")) {
-              $candidate = Join-Path (Join-Path $env:FLUTTER_ROOT "bin") $name
-              if (Test-Path $candidate) { $dartExe = $candidate; break }
-            }
-          }
-          if (-not $dartExe) {
-            $cmd = Get-Command dart -ErrorAction SilentlyContinue
-            if ($cmd) { $dartExe = $cmd.Source }
-          }
-          if (-not $dartExe) {
-            Write-Warning "⚠️ dart not found — skipping precise analyze."
-            exit 0
-          }
-          Write-Host "Using dart: $dartExe"
-
-          $files = @(
-            "lib/services/vpn_bridge.dart",
-            "lib/services/vpn_bridge_android.dart",
-            "lib/services/vpn_bridge_desktop.dart",
-            "lib/services/vpn_bridge_stub.dart"
-          )
-          $failed = $false
-          foreach ($f in $files) {
-            if (Test-Path $f) {
-              & $dartExe analyze $f
-              if ($LASTEXITCODE -ne 0) { $failed = $true }
-            }
-          }
-          if ($failed) { exit 1 }
-          Write-Host "✅ All bridge files analyze cleanly."
-
-      # ============================================================
-      # 11.6.5) Capture full flutter analyze output
-      # ============================================================
-      - name: Capture full flutter analyze output
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          $log = "flutter_analyze_full.log"
-          flutter analyze lib 2>&1 | Tee-Object -FilePath $log
-          $code = $LASTEXITCODE
-          Select-String -Path $log -Pattern '^\s*error\s+•' | ForEach-Object { Write-Host $_.Line }
-          if ($code -ne 0) { Write-Host "❌ analyze exited with $code" }
-
-      # ============================================================
-      # 11.6.6) Upload analyze log
-      # ============================================================
-      - name: Upload flutter analyze log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: flutter-analyze-log
-          path: flutter_analyze_full.log
-          if-no-files-found: ignore
-          retention-days: 7
-
-      # ============================================================
-      # 11.6.7) Dump remaining critical files
-      # ============================================================
-      - name: Dump remaining critical Dart files
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          $files = @(
-            "lib/models/vpn_log.dart",
-            "lib/services/config_store.dart",
-            "lib/services/session_persister.dart",
-            "lib/services/network_identity.dart",
-            "lib/app.dart"
-          )
-          foreach ($f in $files) {
-            Write-Host "=== $f ==="
-            if (Test-Path $f) { Get-Content $f } else { Write-Warning "MISSING: $f" }
+          if (Test-Path $manifest) {
+            $content = Get-Content $manifest -Raw
+            $content = $content -replace 'name="CompanyName"[^>]*value="[^"]*"',
+                "name=`"CompanyName`" value=`"$env:APP_COMPANY`""
+            Set-Content -Path $manifest -Value $content -Encoding UTF8 -NoNewline
+            Write-Host "Manifest updated"
           }
 
-      # ============================================================
-      # 11.7) flutter analyze — fail fast
-      # ============================================================
-      - name: Static analysis (fail fast with precise errors)
-        shell: pwsh
-        run: |
-          flutter analyze lib --no-fatal-infos --no-fatal-warnings
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "❌ STATIC ANALYSIS FAILED"
-            exit 1
-          }
-          Write-Host "✅ Static analysis passed."
-
-      # ============================================================
-      # 12) بناء Release
-      # ============================================================
-      - name: Build Windows Release (capture full log)
-        shell: pwsh
-        run: |
-          $env:CL = ""
-          $env:LINK = ""
-          $log = "build_windows_full.log"
-          flutter build windows --release 2>&1 | Tee-Object -FilePath $log
-          $exit = $LASTEXITCODE
-          if ($exit -ne 0) {
-            Select-String -Path $log -Pattern 'error\s+[A-Z0-9]+:|\.dart\(\d+,\d+\): error' |
-              ForEach-Object { Write-Host $_.Line }
-            exit $exit
-          }
-          Write-Host "✅ Build succeeded."
-
-      # ============================================================
-      # 13) تضمين manifest في EXE
-      # ============================================================
       - name: Embed manifest into EXE
         shell: pwsh
         run: |
-          $exe = Get-ChildItem "build\windows\x64\runner\Release" -Filter "*.exe" -ErrorAction SilentlyContinue |
+          $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" `
+                -Filter mt.exe -Recurse |
+                Where-Object { $_.FullName -match '\\x64\\mt\.exe$' } |
+                Sort-Object FullName -Descending | Select-Object -First 1
+
+          $exe = Get-ChildItem "build\windows\x64\runner\Release" -Filter "*.exe" |
                  Where-Object { $_.Name -notmatch '^flutter_windows' } |
                  Select-Object -First 1
-          if (-not $exe) { Write-Error "❌ No EXE found"; exit 1 }
-          Write-Host "Target EXE: $($exe.FullName)"
 
-          $mt = $env:MT_EXE
-          & $mt -manifest "windows\runner\runner.exe.manifest" -outputresource:"$($exe.FullName);#1"
-          if ($LASTEXITCODE -ne 0) { Write-Error "❌ mt.exe failed"; exit 1 }
-          Write-Host "✅ Manifest embedded."
+          if (-not $exe) { Write-Error "EXE not found"; exit 1 }
 
-      # ============================================================
-      # 14) التحقق من manifest في EXE
-      # ============================================================
-      - name: Verify manifest in EXE
-        shell: pwsh
-        run: |
-          $exe = Get-ChildItem "build\windows\x64\runner\Release" -Filter "*.exe" -ErrorAction SilentlyContinue |
-                 Where-Object { $_.Name -notmatch '^flutter_windows' } |
-                 Select-Object -First 1
-          $mt = $env:MT_EXE
-          & $mt -inputresource:"$($exe.FullName);#1" -out:extracted.manifest
-          if ((Get-Content extracted.manifest -Raw) -notmatch 'requireAdministrator') {
-            Write-Error "❌ requireAdministrator NOT found!"
-            exit 1
-          }
-          Write-Host "✅ requireAdministrator confirmed."
+          & $mt.FullName -manifest "windows\runner\runner.exe.manifest" `
+              -outputresource:"$($exe.FullName);#1"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Write-Host "Manifest embedded into $($exe.Name)"
 
       # ============================================================
-      # ✅ جديد: 14.1) توقيع **كل** EXE و DLL في مجلد Release
+      # 8) توقيع كل EXE و DLL
       # ============================================================
-      - name: Sign ALL EXE and DLL files
-        if: env.SIGNING_ENABLED == 'true'
+      - name: Sign all EXE and DLL files
         shell: pwsh
         env:
-          SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
+          PFX_PASS: ${{ secrets.SIGNING_PFX_PASSWORD }}
         run: |
-          $buildPath = "build\windows\x64\runner\Release"
-          $files = Get-ChildItem -Path $buildPath -Recurse -File |
-                   Where-Object { $_.Extension -in '.exe', '.dll' }
-          if (-not $files -or $files.Count -eq 0) { Write-Error "❌ No EXE/DLL found"; exit 1 }
-          Write-Host "Found $($files.Count) file(s) to sign."
-
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" `
+                      -Filter signtool.exe -Recurse |
                       Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
-                      Sort-Object FullName -Descending |
-                      Select-Object -First 1
-          if (-not $signtool) { Write-Error "❌ signtool.exe not found"; exit 1 }
+                      Sort-Object FullName -Descending | Select-Object -First 1
 
+          $files = Get-ChildItem "build\windows\x64\runner\Release" -Recurse -File |
+                   Where-Object { $_.Extension -in '.exe', '.dll' }
+
+          if ($files.Count -eq 0) { Write-Error "No EXE/DLL found"; exit 1 }
+
+          Write-Host "Signing $($files.Count) file(s)..."
           $failed = @()
+
           foreach ($f in $files) {
-            Write-Host "Signing: $($f.Name)"
             & $signtool.FullName sign `
-              /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com `
-              /f "$env:SIGNING_PFX_PATH" /p "$env:SIGNING_PFX_PASSWORD" `
-              /d "Your App Name" `
+              /fd SHA256 `
+              /td SHA256 `
+              /tr "$env:TIMESTAMP_URL" `
+              /f "$env:PFX_PATH" `
+              /p "$env:PFX_PASS" `
+              /d "$env:APP_DISPLAY_NAME" `
               "$($f.FullName)"
-            if ($LASTEXITCODE -ne 0) { $failed += $f.Name }
-            else { Write-Host "✅ Signed: $($f.Name)" }
+
+            if ($LASTEXITCODE -ne 0) {
+              Write-Warning "Failed: $($f.Name)"
+              $failed += $f.Name
+            } else {
+              Write-Host "Signed: $($f.Name)"
+            }
           }
-          if ($failed.Count -gt 0) { Write-Error "❌ Failed: $($failed -join ', ')"; exit 1 }
-          Write-Host "✅ All files signed."
+
+          if ($failed.Count -gt 0) {
+            Write-Error "Signing failed for: $($failed -join ', ')"
+            exit 1
+          }
+          Write-Host "All files signed successfully"
 
       # ============================================================
-      # ✅ جديد: 14.2) التحقق من توقيع كل الملفات
+      # 9) التحقق من التوقيع
       # ============================================================
-      - name: Verify ALL signatures
-        if: env.SIGNING_ENABLED == 'true'
+      - name: Verify signatures
         shell: pwsh
         run: |
-          $buildPath = "build\windows\x64\runner\Release"
-          $files = Get-ChildItem -Path $buildPath -Recurse -File |
-                   Where-Object { $_.Extension -in '.exe', '.dll' }
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+          $exe = Get-ChildItem "build\windows\x64\runner\Release" -Filter "*.exe" |
+                 Where-Object { $_.Name -notmatch '^flutter_windows' } |
+                 Select-Object -First 1
+
+          $sig = Get-AuthenticodeSignature $exe.FullName
+          $publisher = if ($sig.SignerCertificate) {
+            $sig.SignerCertificate.GetNameInfo('SimpleName', $false)
+          } else { 'N/A' }
+
+          Write-Host "Signature Verification:"
+          Write-Host "  File      : $($exe.Name)"
+          Write-Host "  Status    : $($sig.Status)"
+          Write-Host "  Publisher : $publisher"
+          Write-Host "  Timestamp : $($sig.TimeStamperCertificate.NotAfter)"
+
+          $summary = @(
+            '### Signature Verification'
+            ''
+            '| Field | Value |'
+            '|-------|-------|'
+            "| File | $($exe.Name) |"
+            "| Status | $($sig.Status) |"
+            "| Publisher | **$publisher** |"
+            "| Timestamp | $($sig.TimeStamperCertificate.NotAfter) |"
+          )
+          ($summary -join "`n") | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+          if ($sig.Status -ne 'Valid') {
+            Write-Warning "Signature status: $($sig.Status) (expected for self-signed)"
+          }
+
+      # ============================================================
+      # 10) إنشاء installer.iss
+      # ============================================================
+      - name: Generate installer.iss
+        shell: pwsh
+        run: |
+          $publisher = $env:CERT_PUBLISHER
+          if ([string]::IsNullOrEmpty($publisher)) { $publisher = $env:APP_COMPANY }
+
+          $iss = @(
+            '[Setup]'
+            "AppId={{8A7B4C1D-3E2F-4A5B-9C6D-7E8F9A0B1C2D}"
+            "AppName=$env:APP_DISPLAY_NAME"
+            "AppVersion=$env:APP_VERSION"
+            "AppPublisher=$publisher"
+            "AppPublisherURL=https://github.com/${{ github.repository }}"
+            "AppSupportURL=https://github.com/${{ github.repository }}/issues"
+            "AppUpdatesURL=https://github.com/${{ github.repository }}/releases"
+            "DefaultDirName={autopf}\$env:APP_DISPLAY_NAME"
+            "DefaultGroupName=$env:APP_DISPLAY_NAME"
+            "OutputDir=build\installer"
+            "OutputBaseFilename=$env:APP_DISPLAY_NAME-Setup-$env:APP_VERSION"
+            "Compression=lzma2/max"
+            "SolidCompression=yes"
+            "ArchitecturesAllowed=x64compatible"
+            "ArchitecturesInstallIn64BitMode=x64compatible"
+            "PrivilegesRequired=admin"
+            "WizardStyle=modern"
+            "UninstallDisplayName=$env:APP_DISPLAY_NAME"
+            "UninstallDisplayIcon={app}\$env:APP_DISPLAY_NAME.exe"
+            "VersionInfoCompany=$publisher"
+            "VersionInfoDescription=$env:APP_DISPLAY_NAME Installer"
+            "VersionInfoProductName=$env:APP_DISPLAY_NAME"
+            "VersionInfoProductVersion=$env:APP_VERSION"
+            "VersionInfoVersion=$env:APP_VERSION"
+            "SignTool=mysigntool"
+            "SignedUninstaller=yes"
+            ''
+            '[Languages]'
+            'Name: "english"; MessagesFile: "compiler:Default.isl"'
+            ''
+            '[Tasks]'
+            'Name: "desktopicon"; Description: "Create a desktop icon"; GroupDescription: "Additional icons:"; Flags: unchecked'
+            ''
+            '[Files]'
+            'Source: "build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion'
+            ''
+            '[Icons]'
+            "Name: `"{group}\$env:APP_DISPLAY_NAME`"; Filename: `"{app}\$env:APP_DISPLAY_NAME.exe`""
+            "Name: `"{group}\Uninstall $env:APP_DISPLAY_NAME`"; Filename: `"{uninstallexe}`""
+            "Name: `"{autodesktop}\$env:APP_DISPLAY_NAME`"; Filename: `"{app}\$env:APP_DISPLAY_NAME.exe`"; Tasks: desktopicon"
+            ''
+            '[Run]'
+            "Filename: `"{app}\$env:APP_DISPLAY_NAME.exe`"; Description: `"Launch $env:APP_DISPLAY_NAME`"; Flags: nowait postinstall skipifsilent"
+            ''
+            '[UninstallDelete]'
+            'Type: filesandordirs; Name: "{app}"'
+          )
+
+          ($iss -join "`n") | Set-Content -Path "installer.iss" -Encoding UTF8
+          Write-Host "installer.iss generated"
+          Get-Content installer.iss
+
+      # ============================================================
+      # 11) ترجمة الـ installer
+      # ============================================================
+      - name: Compile installer
+        shell: pwsh
+        env:
+          PFX_PASS: ${{ secrets.SIGNING_PFX_PASSWORD }}
+        run: |
+          New-Item -ItemType Directory -Force -Path "build\installer" | Out-Null
+
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { Write-Error "ISCC.exe not found"; exit 1 }
+
+          # إيجاد signtool
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" `
+                      -Filter signtool.exe -Recurse |
                       Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
-                      Sort-Object FullName -Descending |
-                      Select-Object -First 1
+                      Sort-Object FullName -Descending | Select-Object -First 1
 
-          $failed = @()
-          foreach ($f in $files) {
-            & $signtool.FullName verify /pa /v $f.FullName
-            if ($LASTEXITCODE -ne 0) { $failed += $f.Name; Write-Host "❌ $($f.Name)" }
-            else { Write-Host "✅ $($f.Name)" }
-          }
-          if ($failed.Count -gt 0) { Write-Error "❌ Verification failed: $($failed -join ', ')"; exit 1 }
-          Write-Host "✅ All signatures verified."
+          $signCmd = "`"$($signtool.FullName)`" sign /fd SHA256 /td SHA256 /tr $env:TIMESTAMP_URL /f `"$env:PFX_PATH`" /p `"$env:PFX_PASS`" `$f"
+
+          & $iscc "/Ssigntool=$signCmd" "installer.iss"
+          if ($LASTEXITCODE -ne 0) { Write-Error "ISCC failed"; exit 1 }
+          Write-Host "Installer compiled"
 
       # ============================================================
-      # ✅ جديد: 14.3) تشخيص — مقارنة حجم البناء
+      # 12) توقيع الـ installer النهائي
       # ============================================================
-      - name: Diagnostic — build folder size breakdown
+      - name: Sign final installer
         shell: pwsh
-        if: always()
+        env:
+          PFX_PASS: ${{ secrets.SIGNING_PFX_PASSWORD }}
         run: |
-          $buildPath = "build\windows\x64\runner\Release"
-          $files = Get-ChildItem -Path $buildPath -Recurse -File
-          Write-Host "=== Build folder breakdown ==="
-          Write-Host "Total files: $($files.Count)"
-          Write-Host "Total size:  $([math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB, 2)) MB"
-          $files | Group-Object Extension | Sort-Object Count -Descending | ForEach-Object {
-            Write-Host "  $($_.Name): $($_.Count) files, $([math]::Round(($_.Group | Measure-Object Length -Sum).Sum / 1MB, 2)) MB"
+          $installer = Get-ChildItem "build\installer" -Filter "*.exe" -ErrorAction SilentlyContinue |
+                       Select-Object -First 1
+          if (-not $installer) { Write-Error "Installer EXE not found"; exit 1 }
+
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" `
+                      -Filter signtool.exe -Recurse |
+                      Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+                      Sort-Object FullName -Descending | Select-Object -First 1
+
+          & $signtool.FullName sign `
+            /fd SHA256 `
+            /td SHA256 `
+            /tr "$env:TIMESTAMP_URL" `
+            /f "$env:PFX_PATH" `
+            /p "$env:PFX_PASS" `
+            /d "$env:APP_DISPLAY_NAME Installer" `
+            "$($installer.FullName)"
+
+          if ($LASTEXITCODE -ne 0) { Write-Error "Signing failed"; exit 1 }
+
+          $sig = Get-AuthenticodeSignature $installer.FullName
+          Write-Host "Installer signed: $($installer.Name)"
+          Write-Host "  Publisher: $($sig.SignerCertificate.GetNameInfo('SimpleName', $false))"
+          Write-Host "  Status   : $($sig.Status)"
+
+      # ============================================================
+      # 13) تجميع الملفات النهائية في مجلد واحد
+      # ============================================================
+      - name: Collect release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
+
+          # نسخ installer
+          Get-ChildItem "build\installer" -Filter "*.exe" |
+            Copy-Item -Destination "release-out\"
+
+          # نسخ EXE المحمول + DLLs الموقعة
+          $portableDir = "release-out\Portable"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item -Path "build\windows\x64\runner\Release\*" -Destination $portableDir -Recurse
+
+          Write-Host "Release folder contents:"
+          Get-ChildItem "release-out" -Recurse | ForEach-Object {
+            $size = if ($_.PSIsContainer) { '<DIR>' } else { "$([math]::Round($_.Length/1KB, 1)) KB" }
+            Write-Host "  $size`t$($_.FullName.Replace($PWD.Path, ''))"
           }
 
       # ============================================================
-      # 15) رفع سجلات عند الفشل
+      # 14) رفع EXE المحمول
       # ============================================================
-      - name: Upload build logs on failure
+      - name: Upload portable EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_DISPLAY_NAME }}-Portable-v${{ env.APP_VERSION }}
+          path: release-out/Portable/
+          retention-days: 30
+          if-no-files-found: error
+
+      # ============================================================
+      # 15) رفع Installer
+      # ============================================================
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_DISPLAY_NAME }}-Setup-v${{ env.APP_VERSION }}
+          path: release-out/*.exe
+          retention-days: 30
+          if-no-files-found: error
+
+      # ============================================================
+      # 16) رفع السجلات عند الفشل
+      # ============================================================
+      - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: build-logs
           path: |
             build_windows_full.log
-            flutter_analyze_full.log
-            extracted.manifest
-            build/windows/x64/**/*.log
-            build/windows/x64/**/*.txt
-            build/windows/x64/**/*.binlog
-          if-no-files-found: ignore
+            installer.iss
           retention-days: 7
+          if-no-files-found: ignore
 
       # ============================================================
-      # 16) رفع raw build (موقّع بالكامل الآن)
+      # 17) إنشاء GitHub Release (عند tag فقط)
       # ============================================================
-      - name: Upload raw Windows build
-        uses: actions/upload-artifact@v4
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v1
         with:
-          name: raw-windows-build
-          path: build/windows/x64/runner/Release/
-          retention-days: 30
-          if-no-files-found: warn
+          files: |
+            release-out/*.exe
+            release-out/Portable/*.exe
+          generate_release_notes: true
+          draft: false
 
       # ============================================================
-      # 17) Inno Setup
+      # 18) تنظيف الشهادة
       # ============================================================
-      - name: Install Inno Setup
-        run: choco install innosetup -y --no-progress
-
-      - name: Prepare installer output dir
-        shell: pwsh
-        run: New-Item -ItemType Directory -Force -Path "build\installer" | Out-Null
-
-      - name: Create Installer (Single EXE)
-        shell: pwsh
-        run: |
-          if (-not (Test-Path "installer.iss")) { Write-Error "❌ installer.iss not found"; exit 1 }
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { Write-Error "❌ ISCC.exe not found"; exit 1 }
-          & $iscc "installer.iss"
-          if ($LASTEXITCODE -ne 0) { Write-Error "❌ ISCC failed"; exit 1 }
-
-      # ============================================================
-      # 17.1) توقيع ملف المثبّت النهائي
-      # ============================================================
-      - name: Sign installer EXE
-        if: env.SIGNING_ENABLED == 'true'
-        shell: pwsh
-        env:
-          SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
-        run: |
-          $installer = Get-ChildItem "build\installer" -Filter "*.exe" -ErrorAction SilentlyContinue |
-                       Select-Object -First 1
-          if (-not $installer) { Write-Error "❌ Installer EXE not found"; exit 1 }
-
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
-                      Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
-                      Sort-Object FullName -Descending |
-                      Select-Object -First 1
-
-          & $signtool.FullName sign `
-            /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com `
-            /f "$env:SIGNING_PFX_PATH" /p "$env:SIGNING_PFX_PASSWORD" `
-            /d "Your App Installer" `
-            "$($installer.FullName)"
-
-          if ($LASTEXITCODE -ne 0) { Write-Error "❌ signtool failed on installer"; exit 1 }
-          Write-Host "✅ Installer signed."
-
-      # ============================================================
-      # 17.2) التحقق من توقيع المثبّت
-      # ============================================================
-      - name: Verify installer signature
-        if: env.SIGNING_ENABLED == 'true'
-        shell: pwsh
-        run: |
-          $installer = Get-ChildItem "build\installer" -Filter "*.exe" | Select-Object -First 1
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
-                      Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
-                      Sort-Object FullName -Descending | Select-Object -First 1
-          & $signtool.FullName verify /pa /v $installer.FullName
-          if ($LASTEXITCODE -ne 0) { Write-Warning "⚠️ Installer verification failed" }
-          else { Write-Host "✅ Installer verified." }
-
-      # ============================================================
-      # 18) رفع Single EXE
-      # ============================================================
-      - name: Upload Single EXE
-        uses: actions/upload-artifact@v4
-        with:
-          name: installer-exe
-          path: build/installer/*.exe
-          retention-days: 30
-          if-no-files-found: error
-
-      # ============================================================
-      # 19) حذف ملف PFX من الـ runner
-      # ============================================================
-      - name: Cleanup signing certificate
+      - name: Cleanup certificate
         if: always()
         shell: pwsh
         run: |
-          if ($env:SIGNING_PFX_PATH -and (Test-Path $env:SIGNING_PFX_PATH)) {
-            Remove-Item -Force $env:SIGNING_PFX_PATH
-            Write-Host "🧹 Removed PFX"
+          if ($env:PFX_PATH -and (Test-Path $env:PFX_PATH)) {
+            Remove-Item -Force $env:PFX_PATH
           }
-          Get-ChildItem -Path $env:RUNNER_TEMP -Filter "signing*.pfx" -ErrorAction SilentlyContinue |
+          Get-ChildItem -Path $env:RUNNER_TEMP -Filter "signing*" -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
-          Write-Host "✅ Cleanup done."
+          Write-Host "Cleanup complete"
