@@ -7,6 +7,7 @@ import '../models/subscription_state.dart';
 import '../services/subscription_code.dart';
 import '../services/subscription_service.dart';
 import '../services/whatsapp_launcher.dart';
+import '../widgets/time_countdown.dart';
 
 class SubscriptionScreen extends StatefulWidget {
   const SubscriptionScreen({super.key});
@@ -21,7 +22,6 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   String? _code;
   bool _loading = true;
   bool _fetching = false;
-  bool _sending = false;
 
   @override
   void initState() {
@@ -54,18 +54,6 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
       setState(() {
         _state = s;
         _loading = false;
-      });
-    }
-  }
-
-  Future<void> _request() async {
-    if (_sending) return;
-    setState(() => _sending = true);
-    final s = await _sub.requestSubscription();
-    if (mounted) {
-      setState(() {
-        _state = s;
-        _sending = false;
       });
     }
   }
@@ -122,20 +110,25 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   @override
   Widget build(BuildContext context) {
     final (color, icon, label) = switch (_state.status) {
-      SubscriptionStatus.pending => (
-          Colors.orange,
-          Icons.hourglass_top,
-          'بانتظار موافقة الإدارة',
-        ),
       SubscriptionStatus.approved => (
           Colors.green,
           Icons.verified,
           'الاشتراك مفعّل',
         ),
+      SubscriptionStatus.pending => (
+          Colors.orange,
+          Icons.hourglass_top,
+          'بانتظار موافقة الإدارة',
+        ),
       SubscriptionStatus.rejected => (
           Colors.red,
           Icons.block,
           'تم رفض الطلب',
+        ),
+      SubscriptionStatus.offline => (
+          Colors.blueGrey,
+          Icons.cloud_off,
+          'غير متصل — تعذّر التحقق',
         ),
       SubscriptionStatus.error => (
           Colors.redAccent,
@@ -186,16 +179,15 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                             color: color,
                           ),
                         ),
-                        if (_state.message != null &&
-                            _state.status == SubscriptionStatus.error)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 6),
+                        if (_state.status == SubscriptionStatus.offline)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 6),
                             child: Text(
-                              _state.message!,
+                              'سيتم التحقق تلقائياً عند عودة الإنترنت',
                               textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: Colors.white70,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: Colors.white60,
                               ),
                             ),
                           ),
@@ -231,7 +223,6 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                                 style: const TextStyle(
                                   fontSize: 18,
                                   fontWeight: FontWeight.bold,
-                                  fontFamily: 'monospace',
                                   letterSpacing: 1.4,
                                 ),
                               ),
@@ -297,48 +288,33 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                ] else ...[
+                ],
+                // ✅ زر واتساب يظهر دائماً (حتى بدون إنترنت أو مع unknown/offline)
+                if (_state.status != SubscriptionStatus.approved) ...[
                   FilledButton.icon(
-                    onPressed: _sending ? null : _request,
-                    icon: _sending
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.send),
-                    label: Text(
-                      _sending ? 'جارٍ الإرسال...' : 'إرسال طلب الاشتراك',
-                    ),
+                    onPressed: _openWhatsApp,
+                    icon: const Icon(Icons.chat),
+                    label: const Text('طلب الاشتراك عبر واتساب'),
                     style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF25D366),
+                      foregroundColor: Colors.black,
                       padding: const EdgeInsets.symmetric(vertical: 16),
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
+                  const Center(
+                    child: Text(
+                      'سيتم فتح واتساب مع نص جاهز يحتوي كودك.',
+                      style: TextStyle(fontSize: 11, color: Colors.white60),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
                 ],
 
-                // ── زر واتساب ─────────────────────────────────
-                FilledButton.icon(
-                  onPressed: _openWhatsApp,
-                  icon: const Icon(Icons.chat),
-                  label: const Text('تواصل عبر واتساب لطلب الاشتراك'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF25D366),
-                    foregroundColor: Colors.black,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                const Center(
-                  child: Text(
-                    'سيتم فتح واتساب مع نص جاهز يحتوي كودك.',
-                    style: TextStyle(fontSize: 11, color: Colors.white60),
-                  ),
-                ),
-                const SizedBox(height: 24),
-
-                // ── تواريخ ────────────────────────────────────
-                if (_state.requestedAt != null || _state.approvedAt != null)
+                // ── تواريخ + عدّاد ────────────────────────────
+                if (_state.requestedAt != null ||
+                    _state.approvedAt != null ||
+                    _state.expiresAt != null)
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(16),
@@ -346,14 +322,22 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            'السجل الزمني',
+                            'معلومات الاشتراك',
                             style: TextStyle(fontWeight: FontWeight.bold),
                           ),
                           const SizedBox(height: 8),
                           if (_state.requestedAt != null)
-                            _row('تاريخ الطلب', _state.requestedAt!),
+                            _dateRow('تاريخ الطلب', _state.requestedAt!),
                           if (_state.approvedAt != null)
-                            _row('تاريخ الموافقة', _state.approvedAt!),
+                            _dateRow('تاريخ الموافقة', _state.approvedAt!),
+                          if (_state.expiresAt != null) ...[
+                            _dateRow('تاريخ الانتهاء', _state.expiresAt!),
+                            const SizedBox(height: 8),
+                            TimeCountdown(
+                              since: _state.approvedAt,
+                              until: _state.expiresAt,
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -363,7 +347,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     );
   }
 
-  Widget _row(String label, DateTime dt) {
+  Widget _dateRow(String label, DateTime dt) {
     String two(int n) => n.toString().padLeft(2, '0');
     final s = '${dt.year}-${two(dt.month)}-${two(dt.day)} '
         '${two(dt.hour)}:${two(dt.minute)}';
