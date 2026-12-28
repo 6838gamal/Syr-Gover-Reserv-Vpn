@@ -7,11 +7,7 @@ class WhatsAppLauncher {
 
   /// نص الطلب الجاهز.
   static String buildMessage({required String code}) {
-    return 'مرحباً إدارة SY VPN 👋\n\n'
-        'أرغب في طلب اشتراك.\n'
-        'كود الاشتراك الخاص بي:\n'
-        '$code\n\n'
-        'يرجى تفعيل الاشتراك. شكراً.';
+    return 'كود المعرف الخاص بي:\n$code';
   }
 
   /// يفتح واتساب مع النص. يعيد false إن فشل.
