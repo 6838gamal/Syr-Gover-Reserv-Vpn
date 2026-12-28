@@ -1,0 +1,313 @@
+name: Generate Signing Keystore
+
+on:
+  workflow_dispatch:
+    inputs:
+      key_alias:
+        description: 'اسم الـ alias داخل الـ keystore'
+        required: true
+        default: 'release'
+      validity_days:
+        description: 'صلاحية المفتاح بالأيام (يفضل 10000+)'
+        required: true
+        default: '10000'
+      key_size:
+        description: 'حجم المفتاح (2048 أو 4096)'
+        required: true
+        default: '2048'
+        type: choice
+        options:
+          - '2048'
+          - '4096'
+      dname:
+        description: 'DNAME بصيغة KEY=value مفصولة بفواصل (مثال: CN=Gamal Tech Solutions,O=Gamal Solutions,C=YE)'
+        required: true
+        default: 'CN=Gamal Tech Solutions,O=Gamal Solutions,C=YE'
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ═══════════════════════════════════════════════════════
+      # 1) توليد كلمات مرور عشوائية قوية
+      # ═══════════════════════════════════════════════════════
+      - name: 🔑 Generate strong passwords
+        run: |
+          STORE_PASS=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 24)
+          KEY_PASS=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | head -c 24)
+
+          echo "STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$KEY_PASS"     >> "$GITHUB_ENV"
+
+          echo "::add-mask::$STORE_PASS"
+          echo "::add-mask::$KEY_PASS"
+
+          echo "✅ تم توليد كلمات مرور عشوائية (24 حرفاً لكل منها)"
+
+      # ═══════════════════════════════════════════════════════
+      # 2) التحقق من صحة DNAME قبل التوليد
+      # ═══════════════════════════════════════════════════════
+      - name: 🔍 Validate DNAME
+        env:
+          DNAME: ${{ inputs.dname }}
+        run: |
+          echo "════════════════════════════════════════════"
+          echo "   التحقق من صحة DNAME"
+          echo "════════════════════════════════════════════"
+
+          DNAME_TRIMMED=$(echo "$DNAME" | sed 's/^ *//; s/ *$//')
+          echo "المدخل: $DNAME_TRIMMED"
+          echo ""
+
+          # يجب أن يحتوي على "="
+          if ! echo "$DNAME_TRIMMED" | grep -q '='; then
+            echo "❌ DNAME غير صالح: '$DNAME_TRIMMED'"
+            echo ""
+            echo "   يجب أن يكون بصيغة KEY=value مفصولة بفواصل."
+            echo "   أمثلة صحيحة:"
+            echo "     CN=GamalTechSolutions"
+            echo "     CN=Gamal Tech Solutions,O=Gamal Solutions,C=YE"
+            echo "     CN=Gamal Tech Solutions,OU=Development,O=Gamal Solutions,L=Sanaa,ST=Sanaa,C=YE"
+            exit 1
+          fi
+
+          # إصلاح تلقائي للمسافات حول = و ,
+          if echo "$DNAME_TRIMMED" | grep -qE ' *=| =| *,|, '; then
+            DNAME_TRIMMED=$(echo "$DNAME_TRIMMED" | sed 's/ *= */=/g; s/ *, */,/g')
+            echo "⚠️ تم تصحيح DNAME تلقائياً إلى: $DNAME_TRIMMED"
+          fi
+
+          # التحقق من مفاتيح DNAME المعروفة
+          VALID_KEYS="CN|OU|O|L|ST|C|EMAILADDRESS|SERIALNUMBER|GIVENNAME|SURNAME|T|STREET|DC|UID"
+          IFS=',' read -ra PARTS <<< "$DNAME_TRIMMED"
+          for PART in "${PARTS[@]}"; do
+            KEY=$(echo "$PART" | cut -d'=' -f1 | tr 'a-z' 'A-Z' | tr -d ' ')
+            if ! echo "$KEY" | grep -qE "^($VALID_KEYS)$"; then
+              echo "❌ مفتاح DNAME غير معروف: '$KEY'"
+              echo "   المفاتيح المسموحة: CN, OU, O, L, ST, C, EMAILADDRESS, SERIALNUMBER, GIVENNAME, SURNAME, T, STREET, DC, UID"
+              exit 1
+            fi
+          done
+
+          echo "DNAME_CLEAN=$DNAME_TRIMMED" >> "$GITHUB_ENV"
+          echo "✅ DNAME صالح"
+
+      # ═══════════════════════════════════════════════════════
+      # 3) توليد الـ keystore
+      # ═══════════════════════════════════════════════════════
+      - name: 🏗️ Generate keystore
+        env:
+          KEY_ALIAS: ${{ inputs.key_alias }}
+          VALIDITY_DAYS: ${{ inputs.validity_days }}
+          KEY_SIZE: ${{ inputs.key_size }}
+        run: |
+          echo "════════════════════════════════════════════"
+          echo "   توليد مفتاح التوقيع"
+          echo "════════════════════════════════════════════"
+          echo "Alias        : $KEY_ALIAS"
+          echo "Validity     : $VALIDITY_DAYS يوم"
+          echo "Key size     : $KEY_SIZE bits"
+          echo "DNAME        : $DNAME_CLEAN"
+          echo ""
+
+          set +e
+          keytool -genkeypair -v \
+            -keystore release-keystore.jks \
+            -alias "$KEY_ALIAS" \
+            -keyalg RSA \
+            -keysize "$KEY_SIZE" \
+            -validity "$VALIDITY_DAYS" \
+            -storetype JKS \
+            -storepass "$STORE_PASSWORD" \
+            -keypass "$KEY_PASSWORD" \
+            -dname "$DNAME_CLEAN" 2>&1 | tee /tmp/keytool.log
+          KEYTOOL_EXIT=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$KEYTOOL_EXIT" -ne 0 ] || [ ! -f release-keystore.jks ]; then
+            echo ""
+            echo "❌ فشل توليد الـ keystore (exit=$KEYTOOL_EXIT)"
+            echo "── سجل keytool ──"
+            cat /tmp/keytool.log
+            exit 1
+          fi
+
+          echo ""
+          echo "✅ تم توليد: release-keystore.jks ($(du -h release-keystore.jks | cut -f1))"
+
+      # ═══════════════════════════════════════════════════════
+      # 4) استخراج بصمة SHA-256
+      # ═══════════════════════════════════════════════════════
+      - name: 🔍 Extract SHA-256 fingerprint
+        env:
+          KEY_ALIAS: ${{ inputs.key_alias }}
+        run: |
+          FINGERPRINT=$(keytool -list -v \
+            -keystore release-keystore.jks \
+            -alias "$KEY_ALIAS" \
+            -storepass "$STORE_PASSWORD" \
+            2>/dev/null | grep "SHA256:" | head -1 | sed 's/.*SHA256: //' | tr -d ':' | tr 'A-Z' 'a-z' | tr -d ' ')
+
+          if [ -z "$FINGERPRINT" ]; then
+            echo "❌ فشل استخراج بصمة SHA-256"
+            keytool -list -v -keystore release-keystore.jks -alias "$KEY_ALIAS" -storepass "$STORE_PASSWORD" || true
+            exit 1
+          fi
+
+          echo "SHA256_FINGERPRINT=$FINGERPRINT" >> "$GITHUB_ENV"
+          echo "✅ بصمة SHA-256: $FINGERPRINT"
+
+      # ═══════════════════════════════════════════════════════
+      # 5) التحقق النهائي — توقيع JAR حقيقي
+      # ═══════════════════════════════════════════════════════
+      - name: ✅ Sanity check — sign a real JAR
+        env:
+          KEY_ALIAS: ${{ inputs.key_alias }}
+        run: |
+          echo "════════════════════════════════════════════"
+          echo "   اختبار التوقيع على JAR حقيقي"
+          echo "════════════════════════════════════════════"
+
+          # 1) إنشاء ملف JAR صالح
+          mkdir -p /tmp/jartest
+          echo "test content" > /tmp/jartest/test.txt
+          (cd /tmp/jartest && jar cf /tmp/test.jar test.txt)
+
+          # 2) التوقيع
+          set +e
+          jarsigner -keystore release-keystore.jks \
+            -storepass "$STORE_PASSWORD" \
+            -keypass "$KEY_PASSWORD" \
+            /tmp/test.jar "$KEY_ALIAS" 2>&1 | tee /tmp/jarsigner.log
+          JARSIGNER_EXIT=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$JARSIGNER_EXIT" -ne 0 ]; then
+            echo ""
+            echo "❌ فشل التوقيع (exit=$JARSIGNER_EXIT)"
+            echo "── Aliases الموجودة في الـ keystore ──"
+            keytool -list -keystore release-keystore.jks -storepass "$STORE_PASSWORD" 2>&1 || true
+            exit 1
+          fi
+
+          # 3) التحقق
+          set +e
+          jarsigner -verify /tmp/test.jar 2>&1 | tee /tmp/jarverify.log
+          set -e
+
+          if grep -q "jar verified" /tmp/jarverify.log; then
+            echo ""
+            echo "✅ المفتاح يعمل ويوقّع ويتحقق بنجاح"
+          else
+            echo ""
+            echo "❌ JAR لم يُتحقق منه"
+            exit 1
+          fi
+
+          rm -rf /tmp/jartest /tmp/test.jar /tmp/jarsigner.log /tmp/jarverify.log
+
+      # ═══════════════════════════════════════════════════════
+      # 6) تحويل الـ keystore إلى Base64
+      # ═══════════════════════════════════════════════════════
+      - name: 🔄 Encode keystore to Base64
+        run: |
+          base64 -w 0 release-keystore.jks > keystore.base64
+          SIZE=$(wc -c < keystore.base64)
+          echo "✅ تم الترميز: $SIZE حرف"
+          echo "KEYSTORE_B64_SIZE=$SIZE" >> "$GITHUB_ENV"
+
+      # ═══════════════════════════════════════════════════════
+      # 7) إنشاء ملف secrets جاهز للنسخ
+      # ═══════════════════════════════════════════════════════
+      - name: 📝 Create ready-to-copy secrets file
+        env:
+          KEY_ALIAS: ${{ inputs.key_alias }}
+        run: |
+          {
+            echo "# ═══════════════════════════════════════════════════════"
+            echo "# GitHub Secrets — جاهزة للنسخ"
+            echo "# أضفها في: Settings → Environments → production → Environment secrets"
+            echo "# أو:      Settings → Secrets and variables → Actions → New repository secret"
+            echo "# ═══════════════════════════════════════════════════════"
+            echo "#"
+            echo "# معلومات المفتاح (احتفظ بها في مكان آمن):"
+            echo "#   Alias        = $KEY_ALIAS"
+            echo "#   Validity     = ${{ inputs.validity_days }} يوم"
+            echo "#   Key size     = ${{ inputs.key_size }} bits"
+            echo "#   DNAME        = $DNAME_CLEAN"
+            echo "#   SHA-256      = $SHA256_FINGERPRINT"
+            echo "#   تاريخ التوليد = $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            echo "#"
+            echo "# ⚠️ لا تشارك هذا الملف مع أي شخص"
+            echo "# ⚠️ احتفظ بنسخة احتياطية من release-keystore.jks"
+            echo "# ═══════════════════════════════════════════════════════"
+            echo ""
+            echo "STORE_PASSWORD=$STORE_PASSWORD"
+            echo "KEY_ALIAS=$KEY_ALIAS"
+            echo "KEY_PASSWORD=$KEY_PASSWORD"
+            echo "SIGNING_CERT_SHA256=$SHA256_FINGERPRINT"
+            echo "KEYSTORE_BASE64=$(cat keystore.base64)"
+          } > github-secrets.txt
+
+          echo "✅ تم إنشاء github-secrets.txt"
+          echo ""
+          echo "── المتغيرات (بدون القيم الحساسة) ──"
+          grep -oP '^[A-Z_0-9]+=' github-secrets.txt | sed 's/=$//'
+
+      # ═══════════════════════════════════════════════════════
+      # 8) رفع الملفات كـ artifacts
+      # ═══════════════════════════════════════════════════════
+      - name: 📦 Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: signing-keystore-${{ github.run_number }}
+          path: |
+            release-keystore.jks
+            keystore.base64
+            github-secrets.txt
+          retention-days: 7
+          if-no-files-found: error
+
+      # ═══════════════════════════════════════════════════════
+      # 9) ملخص في صفحة الـ run
+      # ═══════════════════════════════════════════════════════
+      - name: 📊 Summary
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## 🔐 تم توليد مفتاح التوقيع
+
+          ### 📦 الملفات المرفوعة (artifact)
+          - \`release-keystore.jks\` — ملف المفتاح الأصلي (**احتفظ بنسخة احتياطية!**)
+          - \`keystore.base64\` — النسخة المُرمَّزة
+          - \`github-secrets.txt\` — **ملف جاهز للنسخ** بكل الأسرار
+
+          ### ⚙️ معلومات المفتاح
+          | البند | القيمة |
+          |---|---|
+          | Alias | \`${{ inputs.key_alias }}\` |
+          | Validity | ${{ inputs.validity_days }} يوم |
+          | Key size | ${{ inputs.key_size }} bits |
+          | DNAME | \`$DNAME_CLEAN\` |
+          | SHA-256 | \`$SHA256_FINGERPRINT\` |
+          | حجم Base64 | $KEYSTORE_B64_SIZE حرف |
+
+          ### 📋 خطوات الاستخدام
+          1. حمّل الـ artifact \`signing-keystore-${{ github.run_number }}\`.
+          2. افتح \`github-secrets.txt\` وانسخ كل سطر إلى السرّ المقابل في GitHub.
+          3. اذهب إلى **Settings → Environments → production → Environment secrets**.
+          4. أضف الأسرار الخمسة:
+             - \`KEYSTORE_BASE64\`
+             - \`STORE_PASSWORD\`
+             - \`KEY_ALIAS\`
+             - \`KEY_PASSWORD\`
+             - \`SIGNING_CERT_SHA256\`
+          5. **احذف الـ artifact** بعد نسخ القيم (يُحذف تلقائياً بعد 7 أيام).
+          6. **احتفظ بنسخة احتياطية من \`release-keystore.jks\`** في مكانين آمنين.
+
+          > ⚠️ **تحذير**: هذا الـ artifact يحتوي على مفتاح التوقيع الخاص بك. لا تشاركه مع أي شخص، واحذفه من GitHub فور الانتهاء من نسخ القيم.
+          EOF
