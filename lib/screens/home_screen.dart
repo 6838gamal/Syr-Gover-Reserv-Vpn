@@ -1,11 +1,15 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:provider/provider.dart';
 
-import '../controllers/vpn_controller.dart';   // ← بدل ../main.dart
+import '../controllers/vpn_controller.dart';
+import '../models/subscription_state.dart';
 import '../models/vpn_config.dart';
 import '../models/vpn_state.dart';
+import '../services/subscription_code.dart';
+import '../services/subscription_service.dart';
 import 'import_screen.dart';
 import 'logs_screen.dart';
 import 'settings_screen.dart';
@@ -22,6 +26,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   VpnConfig? _selected;
   bool _loading = true;
 
+  final _sub = SubscriptionService();
+  SubscriptionState _subState = const SubscriptionState();
+  String? _code;
+  bool _fetching = false;
+
   @override
   void initState() {
     super.initState();
@@ -29,16 +38,66 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _loadConfigs();
       if (!mounted) return;
-
       final ctrl = context.read<VpnController>();
-      // جلب أولي للحالة الحقيقية من Kotlin
       await ctrl.refreshState();
+      await _initSubscription();
     });
+  }
+
+  Future<void> _initSubscription() async {
+    final code = await SubscriptionCode.getOrCreate();
+    if (mounted) setState(() => _code = code);
+    await _refreshSubscription();
+  }
+
+  Future<void> _refreshSubscription() async {
+    final s = await _sub.checkStatus();
+    if (mounted) setState(() => _subState = s);
+  }
+
+  Future<void> _requestSubscription() async {
+    setState(() => _subState = const SubscriptionState(
+          status: SubscriptionStatus.pending,
+          message: 'جارٍ الإرسال...',
+        ));
+    final s = await _sub.requestSubscription();
+    if (mounted) setState(() => _subState = s);
+  }
+
+  Future<void> _fetchConfigFromServer() async {
+    if (_fetching) return;
+    setState(() => _fetching = true);
+    try {
+      final cfg = await _sub.fetchConfig();
+      final ctrl = context.read<VpnController>();
+      await ctrl.store.add(cfg);
+      await _loadConfigs();
+      if (!mounted) return;
+      setState(() {
+        final idx = _configs.indexWhere((c) => c.name == cfg.name);
+        if (idx >= 0) _selected = _configs[idx];
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم تنزيل الإعدادات وتفعيلها')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('فشل جلب الإعدادات: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _fetching = false);
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _sub.dispose();
     super.dispose();
   }
 
@@ -46,6 +105,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       context.read<VpnController>().refreshState();
+      _refreshSubscription();
     }
   }
 
@@ -124,6 +184,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  void _copyCode() {
+    final code = _code;
+    if (code == null) return;
+    Clipboard.setData(ClipboardData(text: code));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('تم نسخ الكود')),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = context.watch<VpnController>();
@@ -142,7 +211,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
           IconButton(
             icon: const Icon(Icons.add),
-            tooltip: 'استيراد إعدادات',
+            tooltip: 'استيراد يدوي (احتياطي)',
             onPressed: _openImport,
           ),
           IconButton(
@@ -167,7 +236,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
-                // ✅ بانر "الشبكة غير موثوقة"
                 if (ctrl.isNetworkUntrusted)
                   Container(
                     width: double.infinity,
@@ -188,6 +256,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ],
                     ),
                   ),
+
+                if (_code != null)
+                  _SubscriptionBanner(
+                    code: _code!,
+                    state: _subState,
+                    fetching: _fetching,
+                    onCopy: _copyCode,
+                    onRetry: _refreshSubscription,
+                    onRequest: _requestSubscription,
+                    onFetch: _fetchConfigFromServer,
+                  ),
+
                 Expanded(
                   child: Padding(
                     padding: const EdgeInsets.all(20),
@@ -222,14 +302,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const Text('لا توجد إعدادات بعد'),
               const SizedBox(height: 4),
               const Text(
-                'اضغط + لاستيراد ملف .conf',
+                'اطلب اشتراكاً من الأعلى، أو استورد ملف .conf يدوياً',
                 style: TextStyle(fontSize: 12, color: Colors.white70),
+                textAlign: TextAlign.center,
               ),
               const SizedBox(height: 12),
               OutlinedButton.icon(
                 onPressed: _openImport,
                 icon: const Icon(Icons.upload_file),
-                label: const Text('استيراد الآن'),
+                label: const Text('استيراد يدوي'),
               ),
             ],
           ),
@@ -313,6 +394,141 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       style: FilledButton.styleFrom(
         padding: const EdgeInsets.symmetric(vertical: 18),
         backgroundColor: connected ? Colors.redAccent : null,
+      ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// بانر الاشتراك
+// -----------------------------------------------------------------------------
+class _SubscriptionBanner extends StatelessWidget {
+  final String code;
+  final SubscriptionState state;
+  final bool fetching;
+  final VoidCallback onCopy;
+  final VoidCallback onRetry;
+  final VoidCallback onRequest;
+  final VoidCallback onFetch;
+
+  const _SubscriptionBanner({
+    required this.code,
+    required this.state,
+    required this.fetching,
+    required this.onCopy,
+    required this.onRetry,
+    required this.onRequest,
+    required this.onFetch,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final (color, icon, label) = switch (state.status) {
+      SubscriptionStatus.pending => (
+          Colors.orange,
+          Icons.hourglass_top,
+          'بانتظار موافقة الإدارة',
+        ),
+      SubscriptionStatus.approved => (
+          Colors.green,
+          Icons.verified,
+          'الاشتراك مفعّل',
+        ),
+      SubscriptionStatus.rejected => (
+          Colors.red,
+          Icons.block,
+          'تم رفض الطلب',
+        ),
+      SubscriptionStatus.error => (
+          Colors.redAccent,
+          Icons.error_outline,
+          state.message ?? 'خطأ',
+        ),
+      _ => (
+          Colors.blueGrey,
+          Icons.key,
+          'كود الاشتراك الخاص بك',
+        ),
+    };
+
+    return Container(
+      width: double.infinity,
+      color: color.withOpacity(0.12),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: color, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(color: color, fontWeight: FontWeight.bold),
+                ),
+              ),
+              if (state.status != SubscriptionStatus.approved &&
+                  state.status != SubscriptionStatus.pending)
+                TextButton(
+                  onPressed: onRetry,
+                  child: const Text('تحديث'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: SelectableText(
+                  code,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                    fontFamily: 'monospace',
+                    letterSpacing: 1.2,
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.copy, size: 18),
+                tooltip: 'نسخ الكود',
+                onPressed: onCopy,
+              ),
+            ],
+          ),
+          const Text(
+            'أرسل هذا الكود إلى الإدارة لتفعيل اشتراكك',
+            style: TextStyle(fontSize: 11, color: Colors.white60),
+          ),
+          const SizedBox(height: 8),
+          if (state.status == SubscriptionStatus.approved)
+            FilledButton.icon(
+              onPressed: fetching ? null : onFetch,
+              icon: fetching
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.download),
+              label: Text(fetching ? 'جارٍ التنزيل...' : 'تنزيل الإعدادات'),
+            )
+          else if (state.status == SubscriptionStatus.pending)
+            OutlinedButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh),
+              label: const Text('تحديث الحالة'),
+            )
+          else if (state.status == SubscriptionStatus.rejected)
+            const SizedBox.shrink()
+          else
+            FilledButton.icon(
+              onPressed: onRequest,
+              icon: const Icon(Icons.send),
+              label: const Text('إرسال طلب الاشتراك'),
+            ),
+        ],
       ),
     );
   }
