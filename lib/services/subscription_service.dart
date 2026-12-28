@@ -8,32 +8,35 @@ import 'package:http/http.dart' as http;
 
 import '../models/subscription_state.dart';
 import '../models/vpn_config.dart';
+import 'env.dart';
+import 'subscription_cache.dart';
 import 'subscription_code.dart';
 
 /// خدمة الاشتراك: فحص الحالة، جلب الإعدادات المشفّرة، فك التشفير.
-/// ⚠️ طلب الاشتراك يتم عبر واتساب — لا يوجد POST هنا.
+/// ⚠️ لا تحقق تلقائي — كل الاستدعاءات يدوية.
 class SubscriptionService {
-  // ⚠️ عدّل حسب خادمك
-  static const String baseUrl = 'https://your-server.example.com/api';
-  static const String _sharedSecret = 'CHANGE_ME_STATIC_SHARED_SECRET_32B';
-
   final http.Client _client;
 
   SubscriptionService({http.Client? client}) : _client = client ?? http.Client();
 
-  /// يفحص حالة الاشتراك بالكود.
-  /// - عند انقطاع الشبكة → status = offline (وليس error)
+  /// يفحص حالة الاشتراك بالكود (استدعاء يدوي فقط).
   Future<SubscriptionState> checkStatus() async {
+    if (!Env.isConfigured) {
+      return const SubscriptionState(
+        status: SubscriptionStatus.offline,
+        message: 'لم تُضبط إعدادات الخادم',
+      );
+    }
     try {
       final code = await SubscriptionCode.getOrCreate();
       final res = await _client
-          .get(Uri.parse('$baseUrl/subscription/status?code=$code'))
-          .timeout(const Duration(seconds: 15));
+          .get(Uri.parse('${Env.baseUrl}/subscription/status?code=$code'))
+          .timeout(Duration(seconds: Env.requestTimeoutSec));
 
       if (res.statusCode == 200) {
         final body = jsonDecode(res.body) as Map<String, dynamic>;
         final s = body['status']?.toString() ?? 'unknown';
-        return SubscriptionState(
+        final state = SubscriptionState(
           status: switch (s) {
             'approved' => SubscriptionStatus.approved,
             'rejected' => SubscriptionStatus.rejected,
@@ -48,13 +51,16 @@ class SubscriptionService {
               ? DateTime.tryParse(body['expiresAt'].toString())
               : null,
         );
+        await SubscriptionCache.save(state);
+        return state;
       }
       if (res.statusCode == 404) {
-        // لم يُرسل طلب بعد
-        return const SubscriptionState(
+        const state = SubscriptionState(
           status: SubscriptionStatus.unknown,
-          message: 'لم يُرسل طلب اشتراك بعد',
+          message: 'لا توجد بيانات اشتراك',
         );
+        await SubscriptionCache.save(state);
+        return state;
       }
       return SubscriptionState(
         status: SubscriptionStatus.error,
@@ -80,17 +86,20 @@ class SubscriptionService {
 
   /// يجلب الإعدادات المشفّرة ويفكّها ويعيد VpnConfig جاهزاً.
   Future<VpnConfig> fetchConfig() async {
+    if (!Env.isConfigured) {
+      throw Exception('لم تُضبط إعدادات الخادم');
+    }
     final code = await SubscriptionCode.getOrCreate();
 
     final res = await _client
-        .get(Uri.parse('$baseUrl/config?code=$code'))
-        .timeout(const Duration(seconds: 20));
+        .get(Uri.parse('${Env.baseUrl}/config?code=$code'))
+        .timeout(Duration(seconds: Env.requestTimeoutSec + 5));
 
     if (res.statusCode == 403) {
       throw Exception('الاشتراك غير مفعّل');
     }
     if (res.statusCode == 404) {
-      throw Exception('لم يتم العثور على إعدادات لهذا الكود');
+      throw Exception('لا توجد بيانات اشتراك لهذا الكود');
     }
     if (res.statusCode != 200) {
       throw Exception('فشل جلب الإعدادات (${res.statusCode})');
@@ -104,9 +113,8 @@ class SubscriptionService {
     return VpnConfig.fromConf(confText, name: 'subscription');
   }
 
-  // ── AES-256-GCM ─────────────────────────────────────────────
   enc.Key _deriveKey(String code) {
-    final digest = sha256.convert(utf8.encode('$code|$_sharedSecret'));
+    final digest = sha256.convert(utf8.encode('$code|${Env.sharedSecret}'));
     return enc.Key(Uint8List.fromList(digest.bytes));
   }
 
