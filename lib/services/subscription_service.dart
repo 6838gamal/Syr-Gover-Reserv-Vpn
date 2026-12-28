@@ -19,6 +19,11 @@ class SubscriptionService {
 
   SubscriptionService({http.Client? client}) : _client = client ?? http.Client();
 
+  /// الهيدرز المشتركة لكل طلب.
+  Map<String, String> _headers() => {
+        if (Env.apiKey.isNotEmpty) 'X-API-Key': Env.apiKey,
+      };
+
   /// يفحص حالة الاشتراك بالكود (استدعاء يدوي فقط).
   Future<SubscriptionState> checkStatus() async {
     if (!Env.isConfigured) {
@@ -30,7 +35,10 @@ class SubscriptionService {
     try {
       final code = await SubscriptionCode.getOrCreate();
       final res = await _client
-          .get(Uri.parse('${Env.baseUrl}/subscription/status?code=$code'))
+          .get(
+            Uri.parse('${Env.baseUrl}/subscription/status?code=$code'),
+            headers: _headers(),
+          )
           .timeout(Duration(seconds: Env.requestTimeoutSec));
 
       if (res.statusCode == 200) {
@@ -92,7 +100,10 @@ class SubscriptionService {
     final code = await SubscriptionCode.getOrCreate();
 
     final res = await _client
-        .get(Uri.parse('${Env.baseUrl}/config?code=$code'))
+        .get(
+          Uri.parse('${Env.baseUrl}/config?code=$code'),
+          headers: _headers(),
+        )
         .timeout(Duration(seconds: Env.requestTimeoutSec + 5));
 
     if (res.statusCode == 403) {
@@ -113,6 +124,7 @@ class SubscriptionService {
     return VpnConfig.fromConf(confText, name: 'subscription');
   }
 
+  // ── AES-256-GCM ─────────────────────────────────────────────
   enc.Key _deriveKey(String code) {
     final digest = sha256.convert(utf8.encode('$code|${Env.sharedSecret}'));
     return enc.Key(Uint8List.fromList(digest.bytes));
