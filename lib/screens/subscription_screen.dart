@@ -21,8 +21,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   final _sub = SubscriptionService();
   SubscriptionState _state = const SubscriptionState();
   String? _code;
-  bool _loading = false;     // دوران البحث اليدوي
+  bool _loading = false;
   bool _fetching = false;
+  bool _testing = false;
 
   @override
   void initState() {
@@ -36,7 +37,6 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     super.dispose();
   }
 
-  /// تحميل الكود + آخر حالة محفوظة — بدون شبكة.
   Future<void> _init() async {
     final code = await SubscriptionCode.getOrCreate();
     final cached = await SubscriptionCache.load();
@@ -48,7 +48,6 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     }
   }
 
-  /// تحديث يدوي فقط — يظهر دوران البحث داخل بطاقة الحالة.
   Future<void> _refresh() async {
     if (_loading) return;
     setState(() => _loading = true);
@@ -59,6 +58,64 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         _loading = false;
       });
     }
+  }
+
+  /// اختبار الاتصال بالخادم — لا يعدّل الحالة المحفوظة.
+  Future<void> _testConnection() async {
+    if (_testing) return;
+    setState(() => _testing = true);
+    final s = await _sub.checkStatus();
+    if (!mounted) return;
+    setState(() => _testing = false);
+
+    final ok = s.status == SubscriptionStatus.approved ||
+        s.status == SubscriptionStatus.pending ||
+        s.status == SubscriptionStatus.rejected ||
+        s.status == SubscriptionStatus.unknown;
+
+    final color = ok ? Colors.green : Colors.redAccent;
+    final icon = ok ? Icons.check_circle : Icons.error_outline;
+
+    final details = StringBuffer();
+    details.writeln('الحالة: ${s.status.name}');
+    if (s.message != null && s.message!.isNotEmpty) {
+      details.writeln('الرسالة: ${s.message}');
+    }
+    if (s.approvedAt != null) {
+      details.writeln('تاريخ الموافقة: ${s.approvedAt}');
+    }
+    if (s.expiresAt != null) {
+      details.writeln('تاريخ الانتهاء: ${s.expiresAt}');
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: const Color(0xFF1E293B),
+        title: Row(
+          children: [
+            Icon(icon, color: color),
+            const SizedBox(width: 8),
+            Text(
+              ok ? 'الاتصال ناجح' : 'فشل الاتصال',
+              style: TextStyle(color: color, fontWeight: FontWeight.bold),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: SelectableText(
+            details.toString(),
+            style: const TextStyle(fontSize: 13, color: Colors.white70),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('إغلاق'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _fetchConfig() async {
@@ -150,6 +207,17 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         title: const Text('تفاصيل الاشتراك'),
         actions: [
           IconButton(
+            icon: _testing
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.network_check),
+            tooltip: 'اختبار الاتصال بالخادم',
+            onPressed: _testing ? null : _testConnection,
+          ),
+          IconButton(
             icon: _loading
                 ? const SizedBox(
                     width: 18,
@@ -165,7 +233,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          // ── بطاقة الحالة (مع دوران البحث داخلها) ────────
+          // ── بطاقة الحالة ──────────────────────────────
           Card(
             color: color.withOpacity(0.10),
             shape: RoundedRectangleBorder(
@@ -263,7 +331,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           ),
           const SizedBox(height: 16),
 
-          // ── أزرار الإجراءات (ظاهرة دائماً) ──────────────
+          // ── أزرار الإجراءات ───────────────────────────
           if (_state.status == SubscriptionStatus.approved) ...[
             FilledButton.icon(
               onPressed: _fetching ? null : _fetchConfig,
@@ -284,7 +352,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
             const SizedBox(height: 12),
           ],
 
-          // ✅ زر التحديث اليدوي ظاهر دائماً
+          // ✅ زر التحديث اليدوي
           OutlinedButton.icon(
             onPressed: _loading ? null : _refresh,
             icon: _loading
@@ -299,9 +367,26 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
               padding: const EdgeInsets.symmetric(vertical: 16),
             ),
           ),
+          const SizedBox(height: 8),
+
+          // ✅ زر اختبار الاتصال
+          OutlinedButton.icon(
+            onPressed: _testing ? null : _testConnection,
+            icon: _testing
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.network_check),
+            label: Text(_testing ? 'جارٍ الاختبار...' : 'اختبار الاتصال بالخادم'),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+            ),
+          ),
           const SizedBox(height: 12),
 
-          // ✅ زر واتساب ظاهر دائماً (ما عدا عند التفعيل)
+          // ✅ زر واتساب
           if (_state.status != SubscriptionStatus.approved) ...[
             FilledButton.icon(
               onPressed: _openWhatsApp,
