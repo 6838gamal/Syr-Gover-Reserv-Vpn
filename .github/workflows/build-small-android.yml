@@ -334,17 +334,26 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
-      # 🏗️ بناء APK مصغّر (ARM64 فقط)
+      # 🏗️ بناء APK مصغّر (ARM64 فقط) + تمرير متغيرات البيئة
       - name: Build Lightweight APK (ARM64)
         env:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SUBSCRIPTION_BASE_URL: ${{ secrets.SUBSCRIPTION_BASE_URL }}
+          SUBSCRIPTION_SHARED_SECRET: ${{ secrets.SUBSCRIPTION_SHARED_SECRET }}
         run: |
+          if [ -z "$SUBSCRIPTION_BASE_URL" ] || [ -z "$SUBSCRIPTION_SHARED_SECRET" ]; then
+            echo "⚠️ SUBSCRIPTION_BASE_URL أو SUBSCRIPTION_SHARED_SECRET غير مضبوطين في Secrets"
+          fi
+
           flutter build apk \
             --release \
             --target-platform=android-arm64 \
-            --tree-shake-icons
+            --tree-shake-icons \
+            --dart-define=SUBSCRIPTION_BASE_URL="$SUBSCRIPTION_BASE_URL" \
+            --dart-define=SUBSCRIPTION_SHARED_SECRET="$SUBSCRIPTION_SHARED_SECRET" \
+            --dart-define=SUBSCRIPTION_TIMEOUT_SEC=15
 
       # 🔍 التحقق من توقيع APK ومطابقة SHA-256
       - name: 🔍 Verify APK signature
