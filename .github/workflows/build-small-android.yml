@@ -342,6 +342,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           SUBSCRIPTION_BASE_URL: ${{ secrets.SUBSCRIPTION_BASE_URL }}
           SUBSCRIPTION_SHARED_SECRET: ${{ secrets.SUBSCRIPTION_SHARED_SECRET }}
+          SUBSCRIPTION_API_KEY: ${{ secrets.SUBSCRIPTION_API_KEY }}
         run: |
           if [ -z "$SUBSCRIPTION_BASE_URL" ] || [ -z "$SUBSCRIPTION_SHARED_SECRET" ]; then
             echo "⚠️ SUBSCRIPTION_BASE_URL أو SUBSCRIPTION_SHARED_SECRET غير مضبوطين في Secrets"
@@ -353,6 +354,7 @@ jobs:
             --tree-shake-icons \
             --dart-define=SUBSCRIPTION_BASE_URL="$SUBSCRIPTION_BASE_URL" \
             --dart-define=SUBSCRIPTION_SHARED_SECRET="$SUBSCRIPTION_SHARED_SECRET" \
+            --dart-define=SUBSCRIPTION_API_KEY="$SUBSCRIPTION_API_KEY" \
             --dart-define=SUBSCRIPTION_TIMEOUT_SEC=15
 
       # 🔍 التحقق من توقيع APK ومطابقة SHA-256
