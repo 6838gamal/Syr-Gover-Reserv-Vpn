@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../controllers/vpn_controller.dart';
 import '../models/subscription_state.dart';
+import '../services/subscription_cache.dart';
 import '../services/subscription_code.dart';
 import '../services/subscription_service.dart';
 import '../services/whatsapp_launcher.dart';
@@ -20,13 +21,13 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   final _sub = SubscriptionService();
   SubscriptionState _state = const SubscriptionState();
   String? _code;
-  bool _loading = true;
+  bool _loading = false;     // دوران البحث اليدوي
   bool _fetching = false;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _init();
   }
 
   @override
@@ -35,19 +36,21 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  /// تحميل الكود + آخر حالة محفوظة — بدون شبكة.
+  Future<void> _init() async {
     final code = await SubscriptionCode.getOrCreate();
-    if (mounted) setState(() => _code = code);
-    final s = await _sub.checkStatus();
+    final cached = await SubscriptionCache.load();
     if (mounted) {
       setState(() {
-        _state = s;
-        _loading = false;
+        _code = code;
+        if (cached != null) _state = cached;
       });
     }
   }
 
+  /// تحديث يدوي فقط — يظهر دوران البحث داخل بطاقة الحالة.
   Future<void> _refresh() async {
+    if (_loading) return;
     setState(() => _loading = true);
     final s = await _sub.checkStatus();
     if (mounted) {
@@ -128,7 +131,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
       SubscriptionStatus.offline => (
           Colors.blueGrey,
           Icons.cloud_off,
-          'غير متصل — تعذّر التحقق',
+          'لا يوجد اتصال',
         ),
       SubscriptionStatus.error => (
           Colors.redAccent,
@@ -138,7 +141,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
       _ => (
           Colors.blueGrey,
           Icons.key,
-          'لم يُرسل طلب بعد',
+          'لا توجد بيانات اشتراك',
         ),
     };
 
@@ -147,203 +150,212 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         title: const Text('تفاصيل الاشتراك'),
         actions: [
           IconButton(
-            icon: const Icon(Icons.refresh),
+            icon: _loading
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh),
             tooltip: 'تحديث الحالة',
             onPressed: _loading ? null : _refresh,
           ),
         ],
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                // ── بطاقة الحالة ──────────────────────────────
-                Card(
-                  color: color.withOpacity(0.10),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: color.withOpacity(0.4)),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          // ── بطاقة الحالة (مع دوران البحث داخلها) ────────
+          Card(
+            color: color.withOpacity(0.10),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: color.withOpacity(0.4)),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                children: [
+                  if (_loading)
+                    const SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: CircularProgressIndicator(strokeWidth: 3),
+                    )
+                  else
+                    Icon(icon, size: 56, color: color),
+                  const SizedBox(height: 8),
+                  Text(
+                    _loading ? 'جارٍ التحقق...' : label,
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: _loading ? Colors.white70 : color,
+                    ),
                   ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      children: [
-                        Icon(icon, size: 56, color: color),
-                        const SizedBox(height: 8),
-                        Text(
-                          label,
-                          style: TextStyle(
+                  if (!_loading &&
+                      _state.status == SubscriptionStatus.offline)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 6),
+                      child: Text(
+                        'اضغط زر التحديث في الأعلى للمحاولة مجدداً',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: Colors.white60,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // ── كود الاشتراك ──────────────────────────────
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.key, size: 18),
+                      SizedBox(width: 8),
+                      Text(
+                        'كود الاشتراك',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SelectableText(
+                          _code ?? '—',
+                          style: const TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.bold,
-                            color: color,
+                            letterSpacing: 1.4,
                           ),
                         ),
-                        if (_state.status == SubscriptionStatus.offline)
-                          const Padding(
-                            padding: EdgeInsets.only(top: 6),
-                            child: Text(
-                              'سيتم التحقق تلقائياً عند عودة الإنترنت',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: Colors.white60,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // ── كود الاشتراك ──────────────────────────────
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Row(
-                          children: [
-                            Icon(Icons.key, size: 18),
-                            SizedBox(width: 8),
-                            Text(
-                              'كود الاشتراك',
-                              style: TextStyle(fontWeight: FontWeight.bold),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: SelectableText(
-                                _code ?? '—',
-                                style: const TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                  letterSpacing: 1.4,
-                                ),
-                              ),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.copy),
-                              tooltip: 'نسخ',
-                              onPressed: _copyCode,
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          'هذا الكود فريد لهذا الجهاز ولا يتكرر.',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: Colors.white60,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-
-                // ── أزرار الإجراءات ───────────────────────────
-                if (_state.status == SubscriptionStatus.approved) ...[
-                  FilledButton.icon(
-                    onPressed: _fetching ? null : _fetchConfig,
-                    icon: _fetching
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.download),
-                    label: Text(
-                      _fetching ? 'جارٍ التنزيل...' : 'تنزيل الإعدادات',
-                    ),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ] else if (_state.status == SubscriptionStatus.pending) ...[
-                  OutlinedButton.icon(
-                    onPressed: _loading ? null : _refresh,
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('تحديث الحالة'),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ] else if (_state.status == SubscriptionStatus.rejected) ...[
-                  const Card(
-                    child: Padding(
-                      padding: EdgeInsets.all(16),
-                      child: Text(
-                        'تم رفض طلب الاشتراك. تواصل مع الإدارة عبر واتساب لمزيد من المعلومات.',
-                        style: TextStyle(fontSize: 13, color: Colors.white70),
                       ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                // ✅ زر واتساب يظهر دائماً (حتى بدون إنترنت أو مع unknown/offline)
-                if (_state.status != SubscriptionStatus.approved) ...[
-                  FilledButton.icon(
-                    onPressed: _openWhatsApp,
-                    icon: const Icon(Icons.chat),
-                    label: const Text('طلب الاشتراك عبر واتساب'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF25D366),
-                      foregroundColor: Colors.black,
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Center(
-                    child: Text(
-                      'سيتم فتح واتساب مع نص جاهز يحتوي كودك.',
-                      style: TextStyle(fontSize: 11, color: Colors.white60),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                ],
-
-                // ── تواريخ + عدّاد ────────────────────────────
-                if (_state.requestedAt != null ||
-                    _state.approvedAt != null ||
-                    _state.expiresAt != null)
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'معلومات الاشتراك',
-                            style: TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 8),
-                          if (_state.requestedAt != null)
-                            _dateRow('تاريخ الطلب', _state.requestedAt!),
-                          if (_state.approvedAt != null)
-                            _dateRow('تاريخ الموافقة', _state.approvedAt!),
-                          if (_state.expiresAt != null) ...[
-                            _dateRow('تاريخ الانتهاء', _state.expiresAt!),
-                            const SizedBox(height: 8),
-                            TimeCountdown(
-                              since: _state.approvedAt,
-                              until: _state.expiresAt,
-                            ),
-                          ],
-                        ],
+                      IconButton(
+                        icon: const Icon(Icons.copy),
+                        tooltip: 'نسخ',
+                        onPressed: _copyCode,
                       ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'هذا الكود فريد لهذا الجهاز ولا يتكرر.',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: Colors.white60,
                     ),
                   ),
-              ],
+                ],
+              ),
             ),
+          ),
+          const SizedBox(height: 16),
+
+          // ── أزرار الإجراءات (ظاهرة دائماً) ──────────────
+          if (_state.status == SubscriptionStatus.approved) ...[
+            FilledButton.icon(
+              onPressed: _fetching ? null : _fetchConfig,
+              icon: _fetching
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.download),
+              label: Text(
+                _fetching ? 'جارٍ التنزيل...' : 'تنزيل الإعدادات',
+              ),
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+
+          // ✅ زر التحديث اليدوي ظاهر دائماً
+          OutlinedButton.icon(
+            onPressed: _loading ? null : _refresh,
+            icon: _loading
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh),
+            label: Text(_loading ? 'جارٍ التحقق...' : 'تحديث الحالة'),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // ✅ زر واتساب ظاهر دائماً (ما عدا عند التفعيل)
+          if (_state.status != SubscriptionStatus.approved) ...[
+            FilledButton.icon(
+              onPressed: _openWhatsApp,
+              icon: const Icon(Icons.chat),
+              label: const Text('طلب الاشتراك عبر واتساب'),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF25D366),
+                foregroundColor: Colors.black,
+                padding: const EdgeInsets.symmetric(vertical: 16),
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Center(
+              child: Text(
+                'سيتم فتح واتساب مع نص جاهز يحتوي كودك.',
+                style: TextStyle(fontSize: 11, color: Colors.white60),
+              ),
+            ),
+            const SizedBox(height: 24),
+          ],
+
+          // ── تواريخ + عدّاد ────────────────────────────
+          if (_state.requestedAt != null ||
+              _state.approvedAt != null ||
+              _state.expiresAt != null)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'معلومات الاشتراك',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                    if (_state.requestedAt != null)
+                      _dateRow('تاريخ الطلب', _state.requestedAt!),
+                    if (_state.approvedAt != null)
+                      _dateRow('تاريخ الموافقة', _state.approvedAt!),
+                    if (_state.expiresAt != null) ...[
+                      _dateRow('تاريخ الانتهاء', _state.expiresAt!),
+                      const SizedBox(height: 8),
+                      TimeCountdown(
+                        since: _state.approvedAt,
+                        until: _state.expiresAt,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
