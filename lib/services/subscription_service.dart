@@ -10,7 +10,8 @@ import '../models/subscription_state.dart';
 import '../models/vpn_config.dart';
 import 'subscription_code.dart';
 
-/// خدمة الاشتراك: إرسال الكود، جلب الإعدادات المشفّرة، فك التشفير.
+/// خدمة الاشتراك: فحص الحالة، جلب الإعدادات المشفّرة، فك التشفير.
+/// ⚠️ طلب الاشتراك يتم عبر واتساب — لا يوجد POST هنا.
 class SubscriptionService {
   // ⚠️ عدّل حسب خادمك
   static const String baseUrl = 'https://your-server.example.com/api';
@@ -20,59 +21,8 @@ class SubscriptionService {
 
   SubscriptionService({http.Client? client}) : _client = client ?? http.Client();
 
-  /// يرسل طلب اشتراك بالكود المولّد.
-  Future<SubscriptionState> requestSubscription() async {
-    try {
-      final code = await SubscriptionCode.getOrCreate();
-      final res = await _client
-          .post(
-            Uri.parse('$baseUrl/subscription/request'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'code': code,
-              'requestedAt': DateTime.now().toUtc().toIso8601String(),
-            }),
-          )
-          .timeout(const Duration(seconds: 15));
-
-      if (res.statusCode == 200 || res.statusCode == 202) {
-        final body = jsonDecode(res.body) as Map<String, dynamic>;
-        return SubscriptionState(
-          status: SubscriptionStatus.pending,
-          message: body['message']?.toString() ?? 'تم إرسال الطلب — بانتظار الموافقة',
-          requestedAt: DateTime.now(),
-        );
-      }
-      if (res.statusCode == 409) {
-        return const SubscriptionState(
-          status: SubscriptionStatus.pending,
-          message: 'الطلب موجود مسبقاً — بانتظار الموافقة',
-        );
-      }
-      if (res.statusCode == 403) {
-        return const SubscriptionState(
-          status: SubscriptionStatus.rejected,
-          message: 'تم رفض الطلب',
-        );
-      }
-      return SubscriptionState(
-        status: SubscriptionStatus.error,
-        message: 'فشل الطلب (${res.statusCode})',
-      );
-    } on SocketException {
-      return const SubscriptionState(
-        status: SubscriptionStatus.error,
-        message: 'لا يوجد اتصال بالإنترنت',
-      );
-    } catch (e) {
-      return SubscriptionState(
-        status: SubscriptionStatus.error,
-        message: 'خطأ: $e',
-      );
-    }
-  }
-
   /// يفحص حالة الاشتراك بالكود.
+  /// - عند انقطاع الشبكة → status = offline (وليس error)
   Future<SubscriptionState> checkStatus() async {
     try {
       final code = await SubscriptionCode.getOrCreate();
@@ -94,6 +44,16 @@ class SubscriptionService {
           approvedAt: body['approvedAt'] != null
               ? DateTime.tryParse(body['approvedAt'].toString())
               : null,
+          expiresAt: body['expiresAt'] != null
+              ? DateTime.tryParse(body['expiresAt'].toString())
+              : null,
+        );
+      }
+      if (res.statusCode == 404) {
+        // لم يُرسل طلب بعد
+        return const SubscriptionState(
+          status: SubscriptionStatus.unknown,
+          message: 'لم يُرسل طلب اشتراك بعد',
         );
       }
       return SubscriptionState(
@@ -102,13 +62,18 @@ class SubscriptionService {
       );
     } on SocketException {
       return const SubscriptionState(
-        status: SubscriptionStatus.error,
+        status: SubscriptionStatus.offline,
+        message: 'لا يوجد اتصال بالإنترنت',
+      );
+    } on http.ClientException {
+      return const SubscriptionState(
+        status: SubscriptionStatus.offline,
         message: 'لا يوجد اتصال بالإنترنت',
       );
     } catch (e) {
-      return SubscriptionState(
-        status: SubscriptionStatus.error,
-        message: 'خطأ: $e',
+      return const SubscriptionState(
+        status: SubscriptionStatus.offline,
+        message: 'تعذّر التحقق من الحالة',
       );
     }
   }
