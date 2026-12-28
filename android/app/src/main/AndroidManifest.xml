@@ -45,6 +45,10 @@
             <action android:name="android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
         </intent>
 
+        <!-- ✅ واتساب — لفتح المحادثة مع الإدارة -->
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+
         <!-- الحزم الصينية/الخاصة لفتح إعدادات autostart -->
         <package android:name="com.miui.securitycenter" />
         <package android:name="com.huawei.systemmanager" />
@@ -63,7 +67,7 @@
          التطبيق
          ============================================================ -->
     <application
-        android:label="My VPN"
+        android:label="SY VPN"
         android:name=".MyVpnApp"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="false"
