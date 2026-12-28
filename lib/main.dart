@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'app.dart';
 import 'controllers/vpn_controller.dart';
 import 'models/vpn_state.dart';
+import 'services/subscription_code.dart';
 import 'services/vpn_bridge.dart';
 import 'services/vpn_bridge_factory.dart';
 import 'services/windows_elevation.dart';
@@ -36,6 +37,10 @@ void main(List<String> args) async {
     StartupLogger.log(
         '[main] resolvedExecutable=${Platform.resolvedExecutable}');
   }
+
+  // ✅ 0.5 توليد/تحميل كود الاشتراك الفريد
+  final subscriptionCode = await SubscriptionCode.getOrCreate();
+  StartupLogger.log('[main] subscriptionCode=$subscriptionCode');
 
   // ✅ 1. تهيئة العمل في الخلفية على Android فقط
   if (!kIsWeb && Platform.isAndroid) {
@@ -80,8 +85,6 @@ void main(List<String> args) async {
   }
 
   // ── 2. Windows: elevation — معطّل لأن الـ manifest فيه requireAdministrator ─
-  //    Windows يطلب UAC تلقائياً قبل بدء العملية، لذا لا حاجة لفحص هنا.
-  //    هذا يمنع حلقة elevation اللانهائية و exit(0) المبكر الذي يقتل العملية.
   if (!kIsWeb && Platform.isWindows) {
     StartupLogger.log('[main] Windows: skipping elevation check '
         '(manifest has requireAdministrator)');
@@ -123,7 +126,6 @@ void main(List<String> args) async {
         } catch (e) {
           StartupLogger.log('[main] desktop dispose on quit failed: $e');
         }
-        // لا exit هنا — C++ يتولى الإنهاء
       },
       onShow: () {
         StartupLogger.log('[main] window shown from tray');
