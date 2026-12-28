@@ -157,7 +157,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('My VPN'),
+        title: const Text('SY VPN'),
         actions: [
           IconButton(
             icon: const Icon(Icons.receipt_long),
@@ -216,7 +216,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                   ),
 
-                // ── شريط اشتراك مختصر (يفتح الشاشة) ──────────
+                // ✅ شريط الاشتراك يظهر دائماً (حتى offline)
                 if (_code != null)
                   _SubscriptionBar(
                     state: _subState,
@@ -355,7 +355,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 }
 
 // -----------------------------------------------------------------------------
-// شريط اشتراك مختصر
+// شريط اشتراك مختصر (يدعم offline)
 // -----------------------------------------------------------------------------
 class _SubscriptionBar extends StatelessWidget {
   final SubscriptionState state;
@@ -381,15 +381,20 @@ class _SubscriptionBar extends StatelessWidget {
           Icons.block,
           'تم رفض الطلب',
         ),
+      SubscriptionStatus.offline => (
+          Colors.blueGrey,
+          Icons.cloud_off,
+          'غير متصل — اضغط للتفاصيل',
+        ),
       SubscriptionStatus.error => (
           Colors.redAccent,
           Icons.error_outline,
-          'تعذّر التحقق من الاشتراك',
+          'تعذّر التحقق — اضغط للتفاصيل',
         ),
       _ => (
           Colors.blueGrey,
           Icons.workspace_premium,
-          'لم يُرسل طلب اشتراك بعد',
+          'طلب اشتراك SY VPN',
         ),
     };
 
@@ -528,7 +533,7 @@ class _ConnectedTimerState extends State<_ConnectedTimer> {
     final d = DateTime.now().difference(widget.since);
     String two(int n) => n.toString().padLeft(2, '0');
     final txt =
-        '${two(d.inHours)}:${two(d.inMinutes % 60)}:${two(d.inSeconds % 60)}';
+        '${two(d.inDays)}ي ${two(d.inHours % 24)}:${two(d.inMinutes % 60)}:${two(d.inSeconds % 60)}';
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
