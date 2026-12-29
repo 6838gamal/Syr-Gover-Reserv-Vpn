@@ -12,7 +12,8 @@ class SubscriptionState {
   final String? message;
   final DateTime? requestedAt;
   final DateTime? approvedAt;
-  final DateTime? expiresAt;   // ✅ جديد — صلاحية الاشتراك (إن وُجدت)
+  final DateTime? expiresAt;        // ✅ صلاحية الاشتراك (إن وُجدت)
+  final String? subscriptionCode;   // ✅ كود الاشتراك (يُولّده الخادم عند الموافقة)
 
   const SubscriptionState({
     this.status = SubscriptionStatus.unknown,
@@ -20,6 +21,7 @@ class SubscriptionState {
     this.requestedAt,
     this.approvedAt,
     this.expiresAt,
+    this.subscriptionCode,
   });
 
   SubscriptionState copyWith({
@@ -28,6 +30,7 @@ class SubscriptionState {
     DateTime? requestedAt,
     DateTime? approvedAt,
     DateTime? expiresAt,
+    String? subscriptionCode,
   }) =>
       SubscriptionState(
         status: status ?? this.status,
@@ -35,5 +38,6 @@ class SubscriptionState {
         requestedAt: requestedAt ?? this.requestedAt,
         approvedAt: approvedAt ?? this.approvedAt,
         expiresAt: expiresAt ?? this.expiresAt,
+        subscriptionCode: subscriptionCode ?? this.subscriptionCode,
       );
 }
