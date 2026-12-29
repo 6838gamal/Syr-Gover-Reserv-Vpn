@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'subscription_service.dart';
 
-/// يدير إرسال كود الجهاز إلى الخادم مع:
+/// يدير إرسال معرّف الجهاز إلى الخادم مع:
 /// - محاولة فورية عند أول تشغيل
 /// - إعادة محاولة دورية كل 30 ثانية عند الفشل
 /// - إرسال فوري عند عودة الاتصال (connectivity_plus)
@@ -18,13 +18,13 @@ class DeviceRegistrationQueue {
   Timer? _retryTimer;
   StreamSubscription<List<ConnectivityResult>>? _connSub;
   bool _sending = false;
-  String? _code;
+  String? _deviceId;
 
   DeviceRegistrationQueue(this._service);
 
   /// يبدأ المراقبة والإرسال. آمن للاستدعاء أكثر من مرة.
-  Future<void> start(String code) async {
-    _code = code;
+  Future<void> start(String deviceId) async {
+    _deviceId = deviceId;
     final prefs = await SharedPreferences.getInstance();
     final pending = prefs.getBool(_pendingKey) ?? true;
 
@@ -56,12 +56,12 @@ class DeviceRegistrationQueue {
 
   Future<void> _trySend() async {
     if (_sending) return;
-    final code = _code;
-    if (code == null) return;
+    final deviceId = _deviceId;
+    if (deviceId == null) return;
 
     _sending = true;
     try {
-      final ok = await _service.registerDevice(code);
+      final ok = await _service.registerDevice(deviceId);
       if (ok) {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setBool(_pendingKey, false);
