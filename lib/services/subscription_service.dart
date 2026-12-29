@@ -24,15 +24,15 @@ class SubscriptionService {
         if (Env.apiKey.isNotEmpty) 'X-API-Key': Env.apiKey,
       };
 
-  /// يُرسل كود الجهاز إلى الخادم لتسجيله في قاعدة البيانات.
+  /// يُرسل معرّف الجهاز إلى الخادم لتسجيله في قاعدة البيانات.
   /// يعيد true إذا نجح الإرسال (200/201).
-  Future<bool> registerDevice(String code) async {
+  Future<bool> registerDevice(String deviceId) async {
     if (!Env.isConfigured) return false;
 
     try {
       final res = await _client
           .post(
-            Uri.parse('${Env.baseUrl}/subscription/register?code=$code'),
+            Uri.parse('${Env.baseUrl}/subscription/register?device_id=$deviceId'),
             headers: _headers(),
           )
           .timeout(Duration(seconds: Env.requestTimeoutSec));
@@ -47,7 +47,7 @@ class SubscriptionService {
     }
   }
 
-  /// يفحص حالة الاشتراك بالكود (استدعاء يدوي فقط).
+  /// يفحص حالة الاشتراك بمعرّف الجهاز (استدعاء يدوي فقط).
   Future<SubscriptionState> checkStatus() async {
     if (!Env.isConfigured) {
       return const SubscriptionState(
@@ -56,10 +56,10 @@ class SubscriptionService {
       );
     }
     try {
-      final code = await SubscriptionCode.getOrCreate();
+      final deviceId = await SubscriptionCode.getOrCreate();
       final res = await _client
           .get(
-            Uri.parse('${Env.baseUrl}/subscription/status?code=$code'),
+            Uri.parse('${Env.baseUrl}/subscription/status?device_id=$deviceId'),
             headers: _headers(),
           )
           .timeout(Duration(seconds: Env.requestTimeoutSec));
@@ -81,6 +81,7 @@ class SubscriptionService {
           expiresAt: body['expiresAt'] != null
               ? DateTime.tryParse(body['expiresAt'].toString())
               : null,
+          subscriptionCode: body['code']?.toString(), // ✅ كود الاشتراك (يُرسل عند الموافقة)
         );
         await SubscriptionCache.save(state);
         return state;
@@ -120,11 +121,11 @@ class SubscriptionService {
     if (!Env.isConfigured) {
       throw Exception('لم تُضبط إعدادات الخادم');
     }
-    final code = await SubscriptionCode.getOrCreate();
+    final deviceId = await SubscriptionCode.getOrCreate();
 
     final res = await _client
         .get(
-          Uri.parse('${Env.baseUrl}/config?code=$code'),
+          Uri.parse('${Env.baseUrl}/config?device_id=$deviceId'),
           headers: _headers(),
         )
         .timeout(Duration(seconds: Env.requestTimeoutSec + 5));
@@ -133,7 +134,7 @@ class SubscriptionService {
       throw Exception('الاشتراك غير مفعّل');
     }
     if (res.statusCode == 404) {
-      throw Exception('لا توجد بيانات اشتراك لهذا الكود');
+      throw Exception('لا توجد بيانات اشتراك لهذا الجهاز');
     }
     if (res.statusCode != 200) {
       throw Exception('فشل جلب الإعدادات (${res.statusCode})');
@@ -143,18 +144,19 @@ class SubscriptionService {
     final encrypted = body['ciphertext'] as String;
     final ivB64 = body['iv'] as String;
 
-    final confText = _decrypt(encrypted, ivB64, code);
+    // ✅ التشفير يعتمد على device_id (لأن الخادم يشفّر بـ device_id)
+    final confText = _decrypt(encrypted, ivB64, deviceId);
     return VpnConfig.fromConf(confText, name: 'subscription');
   }
 
   // ── AES-256-GCM ─────────────────────────────────────────────
-  enc.Key _deriveKey(String code) {
-    final digest = sha256.convert(utf8.encode('$code|${Env.sharedSecret}'));
+  enc.Key _deriveKey(String deviceId) {
+    final digest = sha256.convert(utf8.encode('$deviceId|${Env.sharedSecret}'));
     return enc.Key(Uint8List.fromList(digest.bytes));
   }
 
-  String _decrypt(String ciphertextB64, String ivB64, String code) {
-    final key = _deriveKey(code);
+  String _decrypt(String ciphertextB64, String ivB64, String deviceId) {
+    final key = _deriveKey(deviceId);
     final iv = enc.IV.fromBase64(ivB64);
     final encrypter = enc.Encrypter(enc.AES(key, mode: enc.AESMode.gcm));
     return encrypter.decrypt(
