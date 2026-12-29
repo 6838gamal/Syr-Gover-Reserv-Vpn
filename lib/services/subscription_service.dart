@@ -32,12 +32,8 @@ class SubscriptionService {
     try {
       final res = await _client
           .post(
-            Uri.parse('${Env.baseUrl}/subscription/register'),
-            headers: {
-              ..._headers(),
-              'Content-Type': 'application/json',
-            },
-            body: jsonEncode({'code': code}),
+            Uri.parse('${Env.baseUrl}/subscription/register?code=$code'),
+            headers: _headers(),
           )
           .timeout(Duration(seconds: Env.requestTimeoutSec));
 
