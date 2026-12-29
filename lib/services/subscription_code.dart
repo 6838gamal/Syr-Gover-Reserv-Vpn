@@ -2,8 +2,14 @@ import 'dart:math';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// يولّد كود اشتراك فريداً ويخزّنه محلياً بشكل دائم.
+/// يولّد معرّف جهاز فريداً ويخزّنه محلياً بشكل دائم.
+///
+/// ⚠️ ملاحظة: هذا الملف كان اسمه `SubscriptionCode` سابقاً، لكن بعد فصل
+/// `device_id` عن `code` (كود الاشتراك)، أصبح هذا الملف يُنشئ **معرّف الجهاز**
+/// وليس كود الاشتراك. كود الاشتراك يُولّده الخادم عند الموافقة.
+///
 /// الصيغة: VPN-XXXX-XXXX-XXXX  (أحرف كبيرة + أرقام، بدون حروف ملتبسة)
+/// — نفس الصيغة القديمة للحفاظ على التوافق مع الأجهزة المسجّلة سابقاً.
 class SubscriptionCode {
   static const _key = 'subscription_code_v1';
 
@@ -14,7 +20,7 @@ class SubscriptionCode {
 
   static String? _cached;
 
-  /// يعيد الكود (يولّده إن لم يكن موجوداً).
+  /// يعيد معرّف الجهاز (يولّده إن لم يكن موجوداً).
   static Future<String> getOrCreate() async {
     if (_cached != null) return _cached!;
 
@@ -25,7 +31,7 @@ class SubscriptionCode {
       code = _generate();
       await prefs.setString(_key, code);
       await prefs.setString(
-        'subscription_code_created_at',
+        'device_id_created_at',
         DateTime.now().toUtc().toIso8601String(),
       );
     }
@@ -36,7 +42,7 @@ class SubscriptionCode {
 
   static String? get cached => _cached;
 
-  /// توليد كود عشوائي آمن.
+  /// توليد معرّف عشوائي آمن.
   static String _generate() {
     final rnd = Random.secure();
     final parts = <String>[];
@@ -50,13 +56,13 @@ class SubscriptionCode {
     return 'VPN-${parts.join('-')}';
   }
 
-  /// تحقق سريع من صيغة الكود.
+  /// تحقق سريع من صيغة المعرّف.
   static bool isValidFormat(String code) {
     final re = RegExp(r'^VPN-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$');
     return re.hasMatch(code.trim().toUpperCase());
   }
 
-  /// تطبيع الكود (إزالة الفراغات + أحرف كبيرة).
+  /// تطبيع المعرّف (إزالة الفراغات + أحرف كبيرة).
   static String normalize(String code) =>
       code.trim().toUpperCase().replaceAll(RegExp(r'\s+'), '');
 }
