@@ -16,6 +16,7 @@ class SubscriptionCache {
       'requestedAt': s.requestedAt?.toIso8601String(),
       'approvedAt': s.approvedAt?.toIso8601String(),
       'expiresAt': s.expiresAt?.toIso8601String(),
+      'subscriptionCode': s.subscriptionCode, // ✅ كود الاشتراك (يُولّده الخادم)
     };
     await prefs.setString(_key, jsonEncode(map));
   }
@@ -42,6 +43,7 @@ class SubscriptionCache {
         expiresAt: m['expiresAt'] != null
             ? DateTime.tryParse(m['expiresAt'].toString())
             : null,
+        subscriptionCode: m['subscriptionCode']?.toString(), // ✅ جديد
       );
     } catch (_) {
       return null;
