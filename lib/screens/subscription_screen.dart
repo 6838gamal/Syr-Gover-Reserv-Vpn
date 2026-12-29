@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../controllers/vpn_controller.dart';
 import '../models/subscription_state.dart';
+import '../services/device_registration_queue.dart';
 import '../services/subscription_cache.dart';
 import '../services/subscription_code.dart';
 import '../services/subscription_service.dart';
@@ -19,6 +20,7 @@ class SubscriptionScreen extends StatefulWidget {
 
 class _SubscriptionScreenState extends State<SubscriptionScreen> {
   final _sub = SubscriptionService();
+  late final _queue = DeviceRegistrationQueue(_sub);
   SubscriptionState _state = const SubscriptionState();
   String? _code;
   bool _loading = false;
@@ -33,6 +35,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
 
   @override
   void dispose() {
+    _queue.dispose();
     _sub.dispose();
     super.dispose();
   }
@@ -46,6 +49,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
         if (cached != null) _state = cached;
       });
     }
+
+    // ✅ إرسال الكود إلى الخادم (مع إعادة محاولة تلقائية)
+    await _queue.start(code);
   }
 
   Future<void> _refresh() async {
