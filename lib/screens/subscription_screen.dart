@@ -22,7 +22,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   final _sub = SubscriptionService();
   late final _queue = DeviceRegistrationQueue(_sub);
   SubscriptionState _state = const SubscriptionState();
-  String? _code;
+  String? _deviceId; // ✅ معرّف الجهاز (يُرسل للخادم)
   bool _loading = false;
   bool _fetching = false;
   bool _testing = false;
@@ -41,17 +41,17 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   }
 
   Future<void> _init() async {
-    final code = await SubscriptionCode.getOrCreate();
+    final deviceId = await SubscriptionCode.getOrCreate();
     final cached = await SubscriptionCache.load();
     if (mounted) {
       setState(() {
-        _code = code;
+        _deviceId = deviceId;
         if (cached != null) _state = cached;
       });
     }
 
-    // ✅ إرسال الكود إلى الخادم (مع إعادة محاولة تلقائية)
-    await _queue.start(code);
+    // ✅ إرسال معرّف الجهاز إلى الخادم (مع إعادة محاولة تلقائية)
+    await _queue.start(deviceId);
   }
 
   Future<void> _refresh() async {
@@ -86,6 +86,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     details.writeln('الحالة: ${s.status.name}');
     if (s.message != null && s.message!.isNotEmpty) {
       details.writeln('الرسالة: ${s.message}');
+    }
+    if (s.subscriptionCode != null && s.subscriptionCode!.isNotEmpty) {
+      details.writeln('كود الاشتراك: ${s.subscriptionCode}');
     }
     if (s.approvedAt != null) {
       details.writeln('تاريخ الموافقة: ${s.approvedAt}');
@@ -151,7 +154,8 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
   }
 
   Future<void> _openWhatsApp() async {
-    final code = _code;
+    // نرسل كود الاشتراك إن وُجد، وإلا نرسل معرّف الجهاز
+    final code = _state.subscriptionCode ?? _deviceId;
     if (code == null) return;
     final ok = await WhatsAppLauncher.openWithCode(code);
     if (!ok && mounted) {
@@ -164,12 +168,21 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     }
   }
 
-  void _copyCode() {
-    final code = _code;
+  void _copyDeviceId() {
+    final id = _deviceId;
+    if (id == null) return;
+    Clipboard.setData(ClipboardData(text: id));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('تم نسخ معرّف الجهاز')),
+    );
+  }
+
+  void _copySubscriptionCode() {
+    final code = _state.subscriptionCode;
     if (code == null) return;
     Clipboard.setData(ClipboardData(text: code));
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('تم نسخ الكود')),
+      const SnackBar(content: Text('تم نسخ كود الاشتراك')),
     );
   }
 
@@ -207,6 +220,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           'لا توجد بيانات اشتراك',
         ),
     };
+
+    final hasSubscriptionCode =
+        _state.subscriptionCode != null && _state.subscriptionCode!.isNotEmpty;
 
     return Scaffold(
       appBar: AppBar(
@@ -286,7 +302,69 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
           ),
           const SizedBox(height: 16),
 
-          // ── كود الاشتراك ──────────────────────────────
+          // ── كود الاشتراك (يظهر فقط عند الموافقة) ───────
+          if (hasSubscriptionCode) ...[
+            Card(
+              color: Colors.green.withOpacity(0.08),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: Colors.green.withOpacity(0.3)),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.confirmation_number,
+                            size: 18, color: Colors.green),
+                        SizedBox(width: 8),
+                        Text(
+                          'كود الاشتراك',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Colors.green,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SelectableText(
+                            _state.subscriptionCode!,
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1.4,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.copy),
+                          tooltip: 'نسخ',
+                          onPressed: _copySubscriptionCode,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'هذا هو كود اشتراكك — احتفظ به للرجوع إليه.',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.white60,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
+
+          // ── معرّف الجهاز ──────────────────────────────
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -295,10 +373,10 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                 children: [
                   const Row(
                     children: [
-                      Icon(Icons.key, size: 18),
+                      Icon(Icons.phone_android, size: 18),
                       SizedBox(width: 8),
                       Text(
-                        'كود الاشتراك',
+                        'معرّف الجهاز',
                         style: TextStyle(fontWeight: FontWeight.bold),
                       ),
                     ],
@@ -308,24 +386,24 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                     children: [
                       Expanded(
                         child: SelectableText(
-                          _code ?? '—',
+                          _deviceId ?? '—',
                           style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1.4,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            letterSpacing: 0.8,
                           ),
                         ),
                       ),
                       IconButton(
                         icon: const Icon(Icons.copy),
                         tooltip: 'نسخ',
-                        onPressed: _copyCode,
+                        onPressed: _copyDeviceId,
                       ),
                     ],
                   ),
                   const SizedBox(height: 4),
                   const Text(
-                    'هذا الكود فريد لهذا الجهاز ولا يتكرر.',
+                    'هذا المعرّف فريد لهذا الجهاز ويُرسل تلقائياً للخادم.',
                     style: TextStyle(
                       fontSize: 11,
                       color: Colors.white60,
