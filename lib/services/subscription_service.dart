@@ -12,7 +12,7 @@ import 'env.dart';
 import 'subscription_cache.dart';
 import 'subscription_code.dart';
 
-/// خدمة الاشتراك: فحص الحالة، جلب الإعدادات المشفّرة، فك التشفير.
+/// خدمة الاشتراك: فحص الحالة، تسجيل الجهاز، جلب الإعدادات المشفّرة، فك التشفير.
 /// ⚠️ لا تحقق تلقائي — كل الاستدعاءات يدوية.
 class SubscriptionService {
   final http.Client _client;
@@ -23,6 +23,33 @@ class SubscriptionService {
   Map<String, String> _headers() => {
         if (Env.apiKey.isNotEmpty) 'X-API-Key': Env.apiKey,
       };
+
+  /// يُرسل كود الجهاز إلى الخادم لتسجيله في قاعدة البيانات.
+  /// يعيد true إذا نجح الإرسال (200/201).
+  Future<bool> registerDevice(String code) async {
+    if (!Env.isConfigured) return false;
+
+    try {
+      final res = await _client
+          .post(
+            Uri.parse('${Env.baseUrl}/subscription/register'),
+            headers: {
+              ..._headers(),
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({'code': code}),
+          )
+          .timeout(Duration(seconds: Env.requestTimeoutSec));
+
+      return res.statusCode == 200 || res.statusCode == 201;
+    } on SocketException {
+      return false;
+    } on http.ClientException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// يفحص حالة الاشتراك بالكود (استدعاء يدوي فقط).
   Future<SubscriptionState> checkStatus() async {
