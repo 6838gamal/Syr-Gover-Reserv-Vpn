@@ -29,7 +29,7 @@ android {
     buildTypes {
         release {
             // استخدم توقيع debug مؤقتاً — عدّله للإنتاج
-            signingConfig = signingConfigs.debug
+            //signingConfig = signingConfigs.debug
             minifyEnabled true
             shrinkResources true
         }
