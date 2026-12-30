@@ -1,8 +1,9 @@
 #include "registry_manager.h"
 
-const wchar_t* RegistryManager::kAppName = L"DefyxVPN";
+// ✅ اسم القيمة في Run (بدون مسافة لضمان التوافق)
+const wchar_t* RegistryManager::kAppName = L"SYVPN";
 const wchar_t* RegistryManager::kStartupRegPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const wchar_t* RegistryManager::kPreferencesRegPath = L"Software\\DefyxVPN";
+const wchar_t* RegistryManager::kPreferencesRegPath = L"Software\\SYVPN";
 
 RegistryManager::RegistryManager() {}
 
@@ -89,13 +90,13 @@ bool RegistryManager::SetStartMinimized(bool value) {
 bool RegistryManager::GetForceClose() const {
   HKEY hKey;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, kPreferencesRegPath, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS) {
-    DWORD value = 0;  // Default to false
+    DWORD value = 0;
     DWORD bufSize = sizeof(DWORD);
     RegQueryValueExW(hKey, L"ForceClose", nullptr, nullptr, (LPBYTE)&value, &bufSize);
     RegCloseKey(hKey);
     return value != 0;
   }
-  return false;  // Default to false
+  return false;
 }
 
 bool RegistryManager::SetForceClose(bool value) {
@@ -113,13 +114,13 @@ bool RegistryManager::SetForceClose(bool value) {
 bool RegistryManager::GetSoundEffect() const {
   HKEY hKey;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, kPreferencesRegPath, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS) {
-    DWORD value = 1;  // Default to true
+    DWORD value = 1;
     DWORD bufSize = sizeof(DWORD);
     RegQueryValueExW(hKey, L"SoundEffect", nullptr, nullptr, (LPBYTE)&value, &bufSize);
     RegCloseKey(hKey);
     return value != 0;
   }
-  return true;  // Default to true
+  return true;
 }
 
 bool RegistryManager::SetSoundEffect(bool value) {
