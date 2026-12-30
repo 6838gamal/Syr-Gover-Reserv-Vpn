@@ -281,7 +281,128 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
+      # ==================================================================
+      # ✅ جديد (1): توليد أيقونة التطبيق + أيقونة الإشعارات
+      # ==================================================================
+      - name: 📦 Install Python Pillow
+        run: pip install --quiet Pillow
+
+      - name: 🎨 Generate app + notification icons
+        run: |
+          set -e
+
+          echo "============================================================"
+          echo "1) flutter_launcher_icons — توليد launcher_icon.png"
+          echo "============================================================"
+          flutter pub run flutter_launcher_icons || echo "⚠️ flutter_launcher_icons failed (continuing)"
+
+          echo "============================================================"
+          echo "2) ic_notification.png — نجمة بيضاء لكل المقاسات"
+          echo "============================================================"
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw
+          import math, os
+
+          def star(draw, cx, cy, r_out, r_in, fill="white"):
+              pts = []
+              for i in range(10):
+                  ang = -math.pi / 2 + i * math.pi / 5
+                  r = r_out if i % 2 == 0 else r_in
+                  pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+              draw.polygon(pts, fill=fill)
+
+          img = Image.new("RGBA", (192, 192), (0, 0, 0, 0))
+          d = ImageDraw.Draw(img)
+          star(d, 96, 96, 52, 22)
+          img.save("/tmp/ic_192.png")
+
+          sizes = {
+              "drawable-hdpi": 72,
+              "drawable-xhdpi": 96,
+              "drawable": 96,
+              "drawable-xxhdpi": 144,
+              "drawable-xxxhdpi": 192,
+          }
+          for folder, s in sizes.items():
+              out = f"android/app/src/main/res/{folder}/ic_notification.png"
+              os.makedirs(os.path.dirname(out), exist_ok=True)
+              Image.open("/tmp/ic_192.png").resize((s, s), Image.LANCZOS).save(out)
+              print("wrote", out, os.path.getsize(out), "bytes")
+          PY
+
+          echo "============================================================"
+          echo "3) ic_notification_large.png — العلم الملوّن (من app_icon.png)"
+          echo "============================================================"
+          if [ -f assets/icon/app_icon.png ]; then
+            python3 - <<'PY'
+          from PIL import Image
+          import os
+          src = Image.open("assets/icon/app_icon.png").convert("RGBA")
+          sizes = {
+              "drawable-hdpi": 64,
+              "drawable-xhdpi": 96,
+              "drawable": 96,
+              "drawable-xxhdpi": 128,
+              "drawable-xxxhdpi": 192,
+          }
+          for folder, s in sizes.items():
+              out = f"android/app/src/main/res/{folder}/ic_notification_large.png"
+              os.makedirs(os.path.dirname(out), exist_ok=True)
+              src.resize((s, s), Image.LANCZOS).save(out)
+              print("wrote", out)
+          PY
+          else
+            echo "⚠️ assets/icon/app_icon.png missing — skipping large icon"
+          fi
+
+          echo "============================================================"
+          echo "4) colors.xml"
+          echo "============================================================"
+          cat > android/app/src/main/res/values/colors.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="notification_color">#FFFFFF</color>
+          </resources>
+          EOF
+
+          echo "============================================================"
+          echo "5) التحقق النهائي"
+          echo "============================================================"
+          echo "--- ic_notification files ---"
+          find android/app/src/main/res -name "ic_notification*.png" -ls || true
+          echo "--- launcher_icon files ---"
+          find android/app/src/main/res -name "launcher_icon.png" -ls || true
+          echo "--- colors.xml ---"
+          cat android/app/src/main/res/values/colors.xml
+
+      # ✅ تصحيح MyVpnService.kt تلقائياً (احتياطي إن كانت النسخة قديمة)
+      - name: 🧪 Ensure MyVpnService uses ic_notification
+        run: |
+          SVC=$(find android/app/src/main -name "MyVpnService.kt" | head -1)
+          echo "Service file: $SVC"
+          if [ -z "$SVC" ]; then
+            echo "❌ MyVpnService.kt NOT FOUND"
+            exit 1
+          fi
+
+          echo "--- Before patch ---"
+          grep -n "setSmallIcon\|setLargeIcon\|CHANNEL_ID" "$SVC" || true
+
+          # استبدل أي setSmallIcon بـ ic_notification
+          if grep -q "ic_lock_lock" "$SVC"; then
+            echo "⚠️ Found ic_lock_lock → replacing with ic_notification"
+            sed -i -E 's/\.setSmallIcon\([^)]+\)/.setSmallIcon(R.drawable.ic_notification)/g' "$SVC"
+          fi
+
+          # غيّر CHANNEL_ID لإجبار قناة جديدة (لتفادي كاش القناة القديمة)
+          sed -i -E 's/(private const val CHANNEL_ID = ")[^"]+(")/\1vpn_channel_v3\2/' "$SVC" || true
+
+          echo "--- After patch ---"
+          grep -n "setSmallIcon\|setLargeIcon\|CHANNEL_ID" "$SVC" || true
+
+      # ==================================================================
       # 🏗️ بناء APK مصغّر (ARM64 فقط)
+      # ==================================================================
       - name: Build Lightweight APK (ARM64)
         env:
           SUBSCRIPTION_BASE_URL: ${{ secrets.SUBSCRIPTION_BASE_URL }}
@@ -300,6 +421,27 @@ jobs:
             --dart-define=SUBSCRIPTION_SHARED_SECRET="$SUBSCRIPTION_SHARED_SECRET" \
             --dart-define=SUBSCRIPTION_API_KEY="$SUBSCRIPTION_API_KEY" \
             --dart-define=SUBSCRIPTION_TIMEOUT_SEC=15
+
+      # ==================================================================
+      # 🔍 جديد (2): تحقق من وجود الأيقونات داخل APK
+      # ==================================================================
+      - name: 🔍 Verify icons inside APK
+        if: always()
+        run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          if [ ! -f "$APK" ]; then
+            echo "⚠️ APK not found at $APK"
+            exit 0
+          fi
+
+          echo "=== ic_notification in APK ==="
+          unzip -l "$APK" | grep -i "ic_notification" || echo "❌ MISSING!"
+
+          echo "=== launcher_icon in APK ==="
+          unzip -l "$APK" | grep -i "launcher_icon" || echo "❌ MISSING!"
+
+          echo "=== CHANNEL_ID in dex ==="
+          unzip -p "$APK" classes*.dex 2>/dev/null | strings | grep -E "vpn_channel|ic_notification" | sort -u || true
 
       # 🔍 التحقق من توقيع APK + فشل البناء إذا كان debug
       - name: 🔍 Verify APK signature (fail if debug)
