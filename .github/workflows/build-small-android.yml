@@ -86,19 +86,31 @@ jobs:
           flutter config --android-sdk "$ANDROID_SDK_ROOT"
           flutter doctor -v || true
 
-      # 🔐 استرجاع keystore من GitHub Secrets
-      - name: 🔐 Decode keystore from secrets
+      # 🔐 فكّ الـ keystore + إنشاء key.properties
+      - name: 🔐 Decode keystore & create key.properties
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore.jks
-            echo "✅ Keystore decoded"
-            echo "Size: $(stat -c%s android/app/upload-keystore.jks 2>/dev/null || stat -f%z android/app/upload-keystore.jks) bytes"
-            head -c 4 android/app/upload-keystore.jks | xxd || true
-          else
-            echo "⚠️ KEYSTORE_BASE64 secret is not set — APK will be signed with debug key"
+          set -e
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ] || [ -z "$STORE_PASSWORD" ]; then
+            echo "❌ أحد الأسرار التالية مفقود: KEYSTORE_BASE64, KEY_ALIAS, KEY_PASSWORD, STORE_PASSWORD"
+            exit 1
           fi
+
+          echo "$KEYSTORE_BASE64" | base64 -d > android/app/upload-keystore.jks
+          ls -lh android/app/upload-keystore.jks
+
+          cat > android/key.properties <<EOF
+          storePassword=$STORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+
+          echo "✅ Keystore & key.properties ready"
 
       # 🛠️ إنشاء الملفات الناقصة
       - name: 🛠️ Ensure required Gradle files
@@ -238,75 +250,9 @@ jobs:
           cd ..
           ls -la android/gradlew
 
-      # 🔥 تحسينات الحجم على build.gradle + إعداد التوقيع من Secrets
-      - name: 🔥 Apply size optimizations & signing config
-        env:
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      # 📜 إنشاء proguard-rules.pro إذا لم يكن موجوداً
+      - name: 📜 Ensure proguard-rules.pro
         run: |
-          python3 - <<'PY'
-          import os, re
-          path = "android/app/build.gradle"
-          with open(path, "r") as f:
-              content = f.read()
-
-          # 1) تفعيل minify + shrinkResources داخل release
-          if "minifyEnabled" not in content:
-              content = content.replace(
-                  "signingConfig = signingConfigs.debug",
-                  "signingConfig = signingConfigs.debug\n            minifyEnabled true\n            shrinkResources true\n            proguardFiles(getDefaultProguardFile(\"proguard-android-optimize.txt\"), \"proguard-rules.pro\")"
-              )
-
-          # 2) abiFilters داخل defaultConfig
-          if "abiFilters" not in content and "ndk {" not in content:
-              content = re.sub(
-                  r"(defaultConfig\s*\{[^}]*?)(\n\s*\})",
-                  r"\1\n        ndk { abiFilters 'arm64-v8a' }\2",
-                  content,
-                  count=1,
-                  flags=re.DOTALL
-              )
-
-          # 3) إضافة signingConfigs.release من متغيرات البيئة إذا كانت الأسرار متوفرة
-          key_alias = os.environ.get("KEY_ALIAS", "")
-          key_password = os.environ.get("KEY_PASSWORD", "")
-          store_password = os.environ.get("STORE_PASSWORD", "")
-
-          if key_alias and key_password and store_password:
-              signing_block = f"""
-              signingConfigs {{
-                  release {{
-                      storeFile file("upload-keystore.jks")
-                      storePassword "{store_password}"
-                      keyAlias "{key_alias}"
-                      keyPassword "{key_password}"
-                  }}
-              }}
-              """
-              if "signingConfigs" not in content:
-                  content = re.sub(
-                      r"(android\s*\{)",
-                      r"\1" + signing_block,
-                      content,
-                      count=1
-                  )
-              content = re.sub(
-                  r"(buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?)signingConfig\s+signingConfigs\.debug",
-                  r"\1signingConfig signingConfigs.release",
-                  content,
-                  count=1
-              )
-
-          with open(path, "w") as f:
-              f.write(content)
-
-          print("=== build.gradle updated (secrets redacted) ===")
-          print("signingConfigs present:", "signingConfigs" in content)
-          print("minifyEnabled present:", "minifyEnabled" in content)
-          print("abiFilters present:", "abiFilters" in content)
-          PY
-
           if [ ! -f android/app/proguard-rules.pro ]; then
             cat > android/app/proguard-rules.pro <<'EOF'
           -keep class com.wireguard.** { *; }
@@ -327,6 +273,7 @@ jobs:
           }
           EOF
           fi
+          ls -la android/app/proguard-rules.pro
 
       - name: Flutter Clean
         run: flutter clean
@@ -334,12 +281,9 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
-      # 🏗️ بناء APK مصغّر (ARM64 فقط) + تمرير متغيرات البيئة
+      # 🏗️ بناء APK مصغّر (ARM64 فقط)
       - name: Build Lightweight APK (ARM64)
         env:
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           SUBSCRIPTION_BASE_URL: ${{ secrets.SUBSCRIPTION_BASE_URL }}
           SUBSCRIPTION_SHARED_SECRET: ${{ secrets.SUBSCRIPTION_SHARED_SECRET }}
           SUBSCRIPTION_API_KEY: ${{ secrets.SUBSCRIPTION_API_KEY }}
@@ -357,21 +301,27 @@ jobs:
             --dart-define=SUBSCRIPTION_API_KEY="$SUBSCRIPTION_API_KEY" \
             --dart-define=SUBSCRIPTION_TIMEOUT_SEC=15
 
-      # 🔍 التحقق من توقيع APK ومطابقة SHA-256
-      - name: 🔍 Verify APK signature
+      # 🔍 التحقق من توقيع APK + فشل البناء إذا كان debug
+      - name: 🔍 Verify APK signature (fail if debug)
         if: always()
         env:
           SIGNING_CERT_SHA256: ${{ secrets.SIGNING_CERT_SHA256 }}
         run: |
           APK=build/app/outputs/flutter-apk/app-release.apk
           APKSIGNER="$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner"
+
           if [ ! -f "$APK" ]; then
             echo "⚠️ APK not found at $APK"
             exit 0
           fi
 
           echo "=== APK signer info ==="
-          "$APKSIGNER" verify --print-certs "$APK" || true
+          "$APKSIGNER" verify --print-certs "$APK" | tee signer.txt || true
+
+          if grep -qi "Android Debug" signer.txt; then
+            echo "❌ APK is DEBUG-signed! This will fail updates on user devices."
+            exit 1
+          fi
 
           echo "=== SHA-256 comparison ==="
           ACTUAL=$("$APKSIGNER" verify --print-certs "$APK" 2>/dev/null \
@@ -388,7 +338,8 @@ jobs:
           elif echo "$ACTUAL" | grep -qi "$EXPECTED"; then
             echo "✅ Signature matches expected SHA-256"
           else
-            echo "⚠️ Signature mismatch (APK may be debug-signed or keystore differs)"
+            echo "❌ Signature MISMATCH — keystore differs from expected!"
+            exit 1
           fi
 
       - name: 🔍 Locate APK output
