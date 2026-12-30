@@ -53,7 +53,7 @@ bool SystemTray::Initialize(HWND window, HINSTANCE instance, ActionCallback call
   nid_.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
   nid_.uCallbackMessage = WM_TRAYICON;
   nid_.hIcon = LoadIcon(instance_, MAKEINTRESOURCE(IDI_APP_ICON));
-  wcscpy_s(nid_.szTip, L"DefyxVPN");
+  wcscpy_s(nid_.szTip, L"SY VPN");
 
   if (!Shell_NotifyIcon(NIM_ADD, &nid_)) {
     return false;
@@ -142,7 +142,7 @@ void SystemTray::ShowContextMenu(HWND window) {
     DwmSetWindowAttribute(window, 20, &darkMode, sizeof(darkMode));
   }
 
-  AppendMenu(menu, MF_STRING, IDM_SHOW_WINDOW, L"DefyxVPN");
+  AppendMenu(menu, MF_STRING, IDM_SHOW_WINDOW, L"SY VPN");
   AppendMenu(menu, MF_SEPARATOR, 0, nullptr);
 
   std::wstring status_text = GetConnectionStatusText();
@@ -203,7 +203,6 @@ void SystemTray::ShowContextMenu(HWND window) {
                             cursor.x, cursor.y, 0, window, nullptr);
 
   DestroyMenu(menu);
-
 
   switch (cmd) {
     case IDM_SHOW_WINDOW:
