@@ -452,9 +452,9 @@ jobs:
             --dart-define=SUBSCRIPTION_TIMEOUT_SEC=15
 
       # ==================================================================
-      # 🔍 التحقق من وجود الأيقونات داخل APK
+      # 🔍 التحقق العميق من الأيقونات داخل APK
       # ==================================================================
-      - name: 🔍 Verify icons inside APK
+      - name: 🔍 Deep inspect APK — icons & manifest
         if: always()
         run: |
           APK=build/app/outputs/flutter-apk/app-release.apk
@@ -463,14 +463,55 @@ jobs:
             exit 0
           fi
 
-          echo "=== ic_notification in APK ==="
-          unzip -l "$APK" | grep -i "ic_notification" || echo "❌ MISSING!"
+          APK_DIR=/tmp/apk_inspect
+          rm -rf "$APK_DIR"
+          mkdir -p "$APK_DIR"
+          unzip -q "$APK" -d "$APK_DIR" || true
 
-          echo "=== launcher_icon in APK ==="
-          unzip -l "$APK" | grep -i "launcher_icon" || echo "❌ MISSING!"
+          AAPT2="$ANDROID_SDK_ROOT/build-tools/35.0.0/aapt2"
 
-          echo "=== CHANNEL_ID in dex ==="
-          unzip -p "$APK" classes*.dex 2>/dev/null | strings | grep -E "vpn_channel|ic_notification" | sort -u || true
+          echo "============================================================"
+          echo "1) unzip -l | grep ic_notification"
+          echo "============================================================"
+          unzip -l "$APK" | grep -i "ic_notification" || echo "❌ none"
+
+          echo "============================================================"
+          echo "2) unzip -l | grep launcher_icon"
+          echo "============================================================"
+          unzip -l "$APK" | grep -i "launcher_icon" || echo "❌ none"
+
+          echo "============================================================"
+          echo "3) find in extracted APK"
+          echo "============================================================"
+          find "$APK_DIR" -name "*ic_notification*" -ls || echo "❌ none"
+          find "$APK_DIR" -name "*launcher_icon*" -ls || echo "❌ none"
+          find "$APK_DIR" -name "*ic_launcher*" -ls | head -10 || echo "❌ none"
+
+          echo "============================================================"
+          echo "4) aapt2 dump resources — الأدق"
+          echo "============================================================"
+          if [ -x "$AAPT2" ]; then
+            "$AAPT2" dump resources "$APK" 2>/dev/null \
+              | grep -E "ic_notification|launcher_icon" \
+              | head -40 || echo "❌ not in resources.arsc"
+          else
+            echo "aapt2 not found at $AAPT2"
+          fi
+
+          echo "============================================================"
+          echo "5) aapt2 dump badging — الأيقونة المستخدمة"
+          echo "============================================================"
+          if [ -x "$AAPT2" ]; then
+            "$AAPT2" dump badging "$APK" 2>/dev/null \
+              | grep -E "application-icon|application-label|package:" \
+              | head -20 || echo "❌ badging failed"
+          fi
+
+          echo "============================================================"
+          echo "6) CHANNEL_ID & ic_notification in dex"
+          echo "============================================================"
+          unzip -p "$APK" classes*.dex 2>/dev/null \
+            | strings | grep -E "vpn_channel|ic_notification" | sort -u || true
 
       # 🔍 التحقق من توقيع APK + فشل البناء إذا كان debug
       - name: 🔍 Verify APK signature (fail if debug)
