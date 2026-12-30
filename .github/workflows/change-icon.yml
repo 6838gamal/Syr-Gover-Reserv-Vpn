@@ -2,11 +2,6 @@ name: Change App Icon
 
 on:
   workflow_dispatch:
-    inputs:
-      icon_path:
-        description: 'مسار الأيقونة الجديدة داخل المستودع'
-        required: true
-        default: 'assets/icon/app_icon.png'
 
 permissions:
   contents: write
@@ -26,14 +21,21 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Use pubspec_mobile.yaml as pubspec.yaml
+        run: |
+          cp pubspec_mobile.yaml pubspec.yaml
+          echo "=== Using pubspec.yaml ==="
+          grep -n "flutter_launcher_icons" pubspec.yaml || echo "❌ NOT FOUND"
+
       - name: Install dependencies
         run: flutter pub get
 
       - name: Generate launcher icons
-        run: dart run flutter_launcher_icons
+        run: flutter pub run flutter_launcher_icons
 
-      - name: Commit generated icons
+      - name: Commit generated icons (but NOT pubspec.yaml temp)
         run: |
+          rm -f pubspec.yaml pubspec.lock
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
