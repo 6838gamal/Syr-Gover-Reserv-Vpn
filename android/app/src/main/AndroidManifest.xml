@@ -69,7 +69,7 @@
     <application
         android:label="SY VPN"
         android:name=".MyVpnApp"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/launcher_icon"
         android:usesCleartextTraffic="false"
         android:allowBackup="false"
         android:supportsRtl="true"
