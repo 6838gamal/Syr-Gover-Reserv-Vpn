@@ -28,9 +28,6 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
-    <!-- ملاحظة: USE_EXACT_ALARM محذوفة — مخصصة لتطبيقات المنبهات فقط.
-         SCHEDULE_EXACT_ALARM كافية، مع التحقق من canScheduleExactAlarms() في الكود. -->
-
     <!-- ============================================================
          queries — للتحقق من الحزم والإعدادات (Android 11+)
          ============================================================ -->
@@ -76,9 +73,17 @@
         android:enableOnBackInvokedCallback="true"
         android:networkSecurityConfig="@xml/network_security_config">
 
+        <!-- ✅ أيقونة الإشعارات الافتراضية (احتياطي لـ FCM) -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_notification" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/notification_color" />
+
         <meta-data android:name="flutterEmbedding" android:value="2" />
 
-        <!-- MainActivity — singleTask لضمان نسخة واحدة دائماً -->
+        <!-- MainActivity -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -98,9 +103,7 @@
             </intent-filter>
         </activity>
 
-        <!-- ============================================================
-             MyVpnService — exported=true مع BIND_VPN_SERVICE (آمن)
-             ============================================================ -->
+        <!-- MyVpnService -->
         <service
             android:name=".MyVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"
@@ -121,9 +124,7 @@
                 android:value="vpn" />
         </service>
 
-        <!-- ============================================================
-             BootReceiver — بدون android:permission (خطأ سابق)
-             ============================================================ -->
+        <!-- BootReceiver -->
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"
@@ -145,7 +146,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- ServiceRestartReceiver — exported=false صحيح (action خاص) -->
+        <!-- ServiceRestartReceiver -->
         <receiver
             android:name=".ServiceRestartReceiver"
             android:enabled="true"
@@ -155,7 +156,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- ConnectivityReceiver — exported=false (system broadcasts لا تحتاج exported) -->
+        <!-- ConnectivityReceiver -->
         <receiver
             android:name=".ConnectivityReceiver"
             android:enabled="true"
@@ -172,7 +173,7 @@
             android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="true" />
 
-        <!-- RestartJobService — شبكة أمان عبر JobScheduler -->
+        <!-- RestartJobService -->
         <service
             android:name=".RestartJobService"
             android:permission="android.permission.BIND_JOB_SERVICE"
