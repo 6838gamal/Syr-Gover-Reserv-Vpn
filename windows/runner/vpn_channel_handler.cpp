@@ -1,12 +1,14 @@
 #include "vpn_channel_handler.h"
 
+#include <shellapi.h>
 #include <thread>
 #include "dxcore_bridge.h"
 #include "system_tray.h"
 
+#pragma comment(lib, "Shell32.lib")
+
 namespace {
 
-// Recursively deletes a directory's contents (but not the directory itself).
 void DeleteDirectoryContentsRecursive(const std::wstring& dir) {
   std::wstring pattern = dir + L"\\*";
   WIN32_FIND_DATAW find_data;
@@ -28,6 +30,32 @@ void DeleteDirectoryContentsRecursive(const std::wstring& dir) {
   } while (FindNextFileW(find_handle, &find_data));
 
   FindClose(find_handle);
+}
+
+bool IsRunningAsAdmin() {
+  BOOL isAdmin = FALSE;
+  PSID adminGroup = nullptr;
+  SID_IDENTIFIER_AUTHORITY ntAuthority = SECURITY_NT_AUTHORITY;
+  if (AllocateAndInitializeSid(&ntAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID,
+                                DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0,
+                                &adminGroup)) {
+    CheckTokenMembership(nullptr, adminGroup, &isAdmin);
+    FreeSid(adminGroup);
+  }
+  return isAdmin != FALSE;
+}
+
+// يرفع الصلاحيات عند الحاجة فقط (عند الاتصال بـ VPN)
+bool EnsureElevated() {
+  if (IsRunningAsAdmin()) return true;
+  wchar_t exePath[MAX_PATH];
+  GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+  SHELLEXECUTEINFOW sei = { sizeof(sei) };
+  sei.lpVerb = L"runas";
+  sei.lpFile = exePath;
+  sei.lpParameters = L"--elevated";
+  sei.nShow = SW_NORMAL;
+  return ShellExecuteExW(&sei) != FALSE;
 }
 
 }  // namespace
@@ -115,7 +143,7 @@ void VPNChannelHandler::SetupProgressChannel() {
 
           if (parent->system_tray_) {
             parent->system_tray_->UpdateIcon(SystemTray::TrayIconStatus::Connected);
-            parent->system_tray_->UpdateTooltip(L"DefyxVPN - Connected");
+            parent->system_tray_->UpdateTooltip(L"SY VPN - Connected");
             parent->system_tray_->UpdateConnectionStatus(SystemTray::ConnectionStatus::Disconnect);
           }
 
@@ -133,7 +161,7 @@ void VPNChannelHandler::SetupProgressChannel() {
 
           if (parent->system_tray_) {
             parent->system_tray_->UpdateIcon(SystemTray::TrayIconStatus::Failed);
-            parent->system_tray_->UpdateTooltip(L"DefyxVPN - Error");
+            parent->system_tray_->UpdateTooltip(L"SY VPN - Error");
             parent->system_tray_->UpdateConnectionStatus(SystemTray::ConnectionStatus::Error);
           }
 
@@ -155,7 +183,7 @@ void VPNChannelHandler::SetupProgressChannel() {
 
           if (parent->system_tray_) {
             parent->system_tray_->UpdateIcon(SystemTray::TrayIconStatus::Standby);
-            parent->system_tray_->UpdateTooltip(L"DefyxVPN - Disconnected");
+            parent->system_tray_->UpdateTooltip(L"SY VPN - Disconnected");
             parent->system_tray_->UpdateConnectionStatus(SystemTray::ConnectionStatus::Connect);
           }
 
@@ -225,7 +253,7 @@ void VPNChannelHandler::SetupMethodChannel() {
           if (system_tray_) {
             system_tray_->UpdateConnectionStatus(SystemTray::ConnectionStatus::Disconnecting);
             system_tray_->UpdateIcon(SystemTray::TrayIconStatus::Connecting);
-            system_tray_->UpdateTooltip(L"DefyxVPN - Disconnecting ...");
+            system_tray_->UpdateTooltip(L"SY VPN - Disconnecting ...");
           }
 
           SendStatus();
@@ -241,7 +269,7 @@ void VPNChannelHandler::SetupMethodChannel() {
 
           if (system_tray_) {
             system_tray_->UpdateIcon(SystemTray::TrayIconStatus::Standby);
-            system_tray_->UpdateTooltip(L"DefyxVPN - Disconnected");
+            system_tray_->UpdateTooltip(L"SY VPN - Disconnected");
             system_tray_->UpdateConnectionStatus(SystemTray::ConnectionStatus::Connect);
           }
 
@@ -300,18 +328,12 @@ void VPNChannelHandler::SetupMethodChannel() {
           std::thread([this]() {
             try {
               SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-
               int ping = dxcore_->MeasurePing();
-
               if (ping <= 0) ping = 0;
               if (ping > 9999) ping = 9999;
-
-              PostMessage(window_handle_, WM_PING_RESULT, 0,
-                         static_cast<LPARAM>(ping));
-
+              PostMessage(window_handle_, WM_PING_RESULT, 0, static_cast<LPARAM>(ping));
             } catch (...) {
-              PostMessage(window_handle_, WM_PING_RESULT, 0,
-                         static_cast<LPARAM>(0));
+              PostMessage(window_handle_, WM_PING_RESULT, 0, static_cast<LPARAM>(0));
             }
           }).detach();
 
@@ -321,15 +343,10 @@ void VPNChannelHandler::SetupMethodChannel() {
         if (method == "getFlag") {
           std::thread([this, result = std::move(result)]() {
             std::string flag = "xx";
-
             if (vpn_status_ == "connected") {
               flag = dxcore_->GetFlag();
-
-              if (flag.empty()) {
-                flag = "xx";
-              }
+              if (flag.empty()) flag = "xx";
             }
-
             result->Success(flutter::EncodableValue(flag));
           }).detach();
           return;
@@ -434,9 +451,9 @@ void VPNChannelHandler::SetupMethodChannel() {
           DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", env_buf, 32767);
           std::wstring shared_dir_w;
           if (n > 0 && n < 32767) {
-            shared_dir_w = std::wstring(env_buf) + L"\\DefyxVPN\\defyx";
+            shared_dir_w = std::wstring(env_buf) + L"\\SYVPN\\defyx";
           } else {
-            shared_dir_w = L"C:\\Windows\\Temp\\DefyxVPN\\defyx";
+            shared_dir_w = L"C:\\Windows\\Temp\\SYVPN\\defyx";
           }
           auto WideToUtf8 = [](const std::wstring& w) -> std::string {
             if (w.empty()) return std::string();
@@ -456,9 +473,9 @@ void VPNChannelHandler::SetupMethodChannel() {
           DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", env_buf, 32767);
           std::wstring cache_dir_w;
           if (n > 0 && n < 32767) {
-            cache_dir_w = std::wstring(env_buf) + L"\\DefyxVPN\\defyx";
+            cache_dir_w = std::wstring(env_buf) + L"\\SYVPN\\defyx";
           } else {
-            cache_dir_w = L"C:\\Windows\\Temp\\DefyxVPN\\defyx";
+            cache_dir_w = L"C:\\Windows\\Temp\\SYVPN\\defyx";
           }
           DeleteDirectoryContentsRecursive(cache_dir_w);
           CreateDirectoryW((std::wstring(cache_dir_w.substr(0, cache_dir_w.find_last_of(L"\\")))).c_str(), NULL);
@@ -472,7 +489,6 @@ void VPNChannelHandler::SetupMethodChannel() {
             auto m = std::get<flutter::EncodableMap>(*call.arguments());
             auto method_name = get_string_arg(m, "method");
             if (!method_name.empty()) {
-              // dxcore_->SetConnectionMethod(method_name);
               result->Success(flutter::EncodableValue(true));
             } else {
               result->Error("INVALID_ARGUMENT", "method is missing or empty");
@@ -494,19 +510,29 @@ void VPNChannelHandler::SetupMethodChannel() {
             bool health_check = false;
             if (deepScan == "true") deep_scan = true;
             if (healthCheck == "true") health_check = true;
-            
+
+            // ✅ رفع الصلاحيات عند الحاجة فقط
+            if (!IsRunningAsAdmin()) {
+              if (!EnsureElevated()) {
+                result->Error("ELEVATION_REQUIRED",
+                    "VPN needs administrator privileges. Please run as administrator.");
+                return;
+              }
+              result->Success(flutter::EncodableValue(true));
+              return;
+            }
 
             wchar_t env_buf[32767];
             DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", env_buf, 32767);
             std::wstring cache_dir_w;
             if (n > 0 && n < 32767) {
-              cache_dir_w = std::wstring(env_buf) + L"\\DefyxVPN\\defyx";
+              cache_dir_w = std::wstring(env_buf) + L"\\SYVPN\\defyx";
               CreateDirectoryW((std::wstring(cache_dir_w.substr(0, cache_dir_w.find_last_of(L"\\")))).c_str(), NULL);
               CreateDirectoryW(cache_dir_w.c_str(), NULL);
             } else {
-              cache_dir_w = L"C:\\Windows\\Temp\\DefyxVPN\\defyx";
-              CreateDirectoryW(L"C:\\Windows\\Temp\\DefyxVPN", NULL);
-              CreateDirectoryW(L"C:\\Windows\\Temp\\DefyxVPN\\defyx", NULL);
+              cache_dir_w = L"C:\\Windows\\Temp\\SYVPN\\defyx";
+              CreateDirectoryW(L"C:\\Windows\\Temp\\SYVPN", NULL);
+              CreateDirectoryW(L"C:\\Windows\\Temp\\SYVPN\\defyx", NULL);
             }
 
             auto WideToUtf8 = [](const std::wstring& w) -> std::string {
@@ -529,7 +555,7 @@ void VPNChannelHandler::SetupMethodChannel() {
 
             if (system_tray_) {
               system_tray_->UpdateIcon(SystemTray::TrayIconStatus::Connecting);
-              system_tray_->UpdateTooltip(L"DefyxVPN - Connecting ...");
+              system_tray_->UpdateTooltip(L"SY VPN - Connecting ...");
               system_tray_->UpdateConnectionStatus(SystemTray::ConnectionStatus::Connecting);
             }
 
@@ -549,7 +575,7 @@ void VPNChannelHandler::SetupMethodChannel() {
           if (system_tray_) {
             system_tray_->UpdateConnectionStatus(SystemTray::ConnectionStatus::Disconnecting);
             system_tray_->UpdateIcon(SystemTray::TrayIconStatus::Connecting);
-            system_tray_->UpdateTooltip(L"DefyxVPN - Disconnecting ...");
+            system_tray_->UpdateTooltip(L"SY VPN - Disconnecting ...");
           }
 
           SendStatus();
@@ -565,7 +591,7 @@ void VPNChannelHandler::SetupMethodChannel() {
           if (system_tray_) {
             system_tray_->UpdateConnectionStatus(SystemTray::ConnectionStatus::Connect);
             system_tray_->UpdateIcon(SystemTray::TrayIconStatus::Standby);
-            system_tray_->UpdateTooltip(L"DefyxVPN - Disconnected");
+            system_tray_->UpdateTooltip(L"SY VPN - Disconnected");
           }
 
           SendStatus();
