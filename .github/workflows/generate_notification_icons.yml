@@ -1,0 +1,65 @@
+name: Generate Notification Icons
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'assets/icon/ic_notification.svg'
+      - 'assets/icon/app_icon.png'
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ImageMagick + librsvg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y imagemagick librsvg2-bin
+
+      # ============================================================
+      # 1) Small Icon (نجوم بيضاء) — من SVG
+      # ============================================================
+      - name: Generate small notification icons
+        run: |
+          mkdir -p android/app/src/main/res/{drawable,drawable-hdpi,drawable-xhdpi,drawable-xxhdpi,drawable-xxxhdpi}
+
+          rsvg-convert -w 192 -h 192 assets/icon/ic_notification.svg -o /tmp/small_192.png
+
+          convert /tmp/small_192.png -resize 72x72   android/app/src/main/res/drawable-hdpi/ic_notification.png
+          convert /tmp/small_192.png -resize 96x96   android/app/src/main/res/drawable-xhdpi/ic_notification.png
+          convert /tmp/small_192.png -resize 96x96   android/app/src/main/res/drawable/ic_notification.png
+          convert /tmp/small_192.png -resize 144x144 android/app/src/main/res/drawable-xxhdpi/ic_notification.png
+          convert /tmp/small_192.png -resize 192x192 android/app/src/main/res/drawable-xxxhdpi/ic_notification.png
+
+      # ============================================================
+      # 2) Large Icon (العلم الملوّن كاملاً) — من app_icon.png
+      # ============================================================
+      - name: Generate large notification icons
+        run: |
+          convert assets/icon/app_icon.png -resize 64x64   android/app/src/main/res/drawable-hdpi/ic_notification_large.png
+          convert assets/icon/app_icon.png -resize 96x96   android/app/src/main/res/drawable-xhdpi/ic_notification_large.png
+          convert assets/icon/app_icon.png -resize 96x96   android/app/src/main/res/drawable/ic_notification_large.png
+          convert assets/icon/app_icon.png -resize 128x128 android/app/src/main/res/drawable-xxhdpi/ic_notification_large.png
+          convert assets/icon/app_icon.png -resize 192x192 android/app/src/main/res/drawable-xxxhdpi/ic_notification_large.png
+
+      - name: Verify
+        run: find android/app/src/main/res -name "ic_notification*.png" -exec ls -la {} \;
+
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add android/app/src/main/res/drawable*/ic_notification*.png
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: regenerate notification icons [skip ci]"
+            git push
+          else
+            echo "No changes"
+          fi
