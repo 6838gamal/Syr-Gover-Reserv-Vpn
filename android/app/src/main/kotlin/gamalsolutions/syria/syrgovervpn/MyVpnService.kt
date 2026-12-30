@@ -69,7 +69,7 @@ class MyVpnService : VpnService() {
 
     companion object {
         private const val TAG = "VPN_TAG"
-        private const val CHANNEL_ID = "vpn_channel"
+        private const val CHANNEL_ID = "vpn_channel_v2"
         private const val NOTIF_ID = 1001
 
         private const val ACTION_CONNECT = "connect"
