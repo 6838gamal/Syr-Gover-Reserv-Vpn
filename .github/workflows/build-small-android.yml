@@ -356,21 +356,56 @@ jobs:
           fi
 
           echo "============================================================"
-          echo "4) colors.xml"
+          echo "4) colors.xml — إضافة notification_color دون حذف ic_launcher_background"
           echo "============================================================"
-          cat > android/app/src/main/res/values/colors.xml <<'EOF'
+          COLORS_XML=android/app/src/main/res/values/colors.xml
+
+          if [ ! -f "$COLORS_XML" ]; then
+            cat > "$COLORS_XML" <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
+              <color name="ic_launcher_background">#0B3D91</color>
               <color name="notification_color">#FFFFFF</color>
           </resources>
           EOF
+            echo "✅ Created colors.xml with ic_launcher_background + notification_color"
+          else
+            echo "--- existing colors.xml before patch ---"
+            cat "$COLORS_XML"
+            python3 - "$COLORS_XML" <<'PY'
+          import sys, re
+          p = sys.argv[1]
+          s = open(p, encoding="utf-8").read()
+
+          changed = False
+          if "ic_launcher_background" not in s:
+              entry = '    <color name="ic_launcher_background">#0B3D91</color>\n'
+              s = re.sub(r'(</resources>)', entry + r'\1', s, count=1)
+              changed = True
+
+          if "notification_color" not in s:
+              entry = '    <color name="notification_color">#FFFFFF</color>\n'
+              s = re.sub(r'(</resources>)', entry + r'\1', s, count=1)
+              changed = True
+
+          if changed:
+              open(p, "w", encoding="utf-8").write(s)
+              print("✅ Patched colors.xml")
+          else:
+              print("✅ colors.xml already complete")
+          PY
+          fi
+
+          echo "--- colors.xml final content ---"
+          cat "$COLORS_XML" || true
 
           echo "============================================================"
           echo "5) التحقق النهائي"
           echo "============================================================"
           find android/app/src/main/res -name "ic_notification*.png" -ls || true
           find android/app/src/main/res -name "launcher_icon.png" -ls || true
-          cat android/app/src/main/res/values/colors.xml
+          echo "--- launcher_icon.xml (adaptive) ---"
+          cat android/app/src/main/res/mipmap-anydpi-v26/launcher_icon.xml 2>/dev/null || echo "not found"
 
       - name: 🧪 Ensure MyVpnService uses ic_notification
         run: |
