@@ -1,0 +1,45 @@
+name: Change App Icon
+
+on:
+  workflow_dispatch:
+    inputs:
+      icon_path:
+        description: 'مسار الأيقونة الجديدة داخل المستودع'
+        required: true
+        default: 'assets/icon/app_icon.png'
+
+permissions:
+  contents: write
+
+jobs:
+  update-icon:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Generate launcher icons
+        run: dart run flutter_launcher_icons
+
+      - name: Commit generated icons
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: regenerate app icons [skip ci]"
+            git push
+          else
+            echo "No changes to commit"
+          fi
