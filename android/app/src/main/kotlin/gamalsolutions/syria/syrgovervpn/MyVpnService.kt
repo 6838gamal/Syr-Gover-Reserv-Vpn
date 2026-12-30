@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.BitmapFactory
 import android.net.VpnService
 import android.os.Build
 import android.os.PowerManager
@@ -83,10 +84,8 @@ class MyVpnService : VpnService() {
 
         private const val KICK_MIN_INTERVAL_MS = 2_000L
 
-        // ✅ WakeLock: 10 دقائق، يُجدَّد تلقائياً
         private const val WAKELOCK_TIMEOUT_MS = 10 * 60 * 1000L
 
-        // ✅ Safety net: جدولة JobScheduler كل 5 دقائق
         private const val SAFETY_NET_INTERVAL_MS = 5 * 60 * 1000L
 
         @Volatile
@@ -513,7 +512,6 @@ class MyVpnService : VpnService() {
             willRestart -> {
                 Log.d(TAG, "onDestroy: will restart — keeping notification DETACHED, no stopForeground")
                 VpnLogger.log(TAG, "onDestroy: will restart — keeping notification DETACHED")
-                // ✅ لا stopForegroundCompat هنا!
 
                 try {
                     ServiceRestartReceiver.scheduleAlarm(this, 0)
@@ -534,22 +532,14 @@ class MyVpnService : VpnService() {
         super.onDestroy()
     }
 
-    /**
-     * ✅ onLowMemory — النظام يعاني من نقص شديد في الذاكرة
-     *    نعيد تأكيد WakeLock + SafetyNet + Foreground
-     */
     override fun onLowMemory() {
         Log.w(TAG, "onLowMemory — system is very low on memory")
         VpnLogger.log(TAG, "onLowMemory")
         NotificationErrorLogger.log(this, "onLowMemory", null, "system very low")
 
-        // ✅ أعد تأكيد WakeLock
         acquireWakeLock()
-
-        // ✅ أعد جدولة SafetyNet
         scheduleSafetyNetJob()
 
-        // ✅ أعد تأكيد foreground
         try {
             startForegroundSafe(
                 buildNotification(
@@ -561,10 +551,6 @@ class MyVpnService : VpnService() {
         super.onLowMemory()
     }
 
-    /**
-     * ✅ onTrimMemory — النظام يضغط الذاكرة
-     *    level=15 (CRITICAL) — الأخطر: نحرر الذاكرة غير الضرورية ونعيد تأكيد البقاء
-     */
     override fun onTrimMemory(level: Int) {
         Log.w(TAG, "onTrimMemory level=$level")
         VpnLogger.log(TAG, "onTrimMemory level=$level")
@@ -574,7 +560,6 @@ class MyVpnService : VpnService() {
                 VpnLogger.log(TAG, "onTrimMemory CRITICAL level=$level — freeing memory")
                 NotificationErrorLogger.log(this, "onTrimMemory", null, "critical level=$level")
 
-                // ✅ 1. حرر GoBackend إذا لم يكن النفق UP (لا معنى لإبقائه)
                 if (currentTunnelState != Tunnel.State.UP) {
                     try {
                         backend = null
@@ -582,13 +567,9 @@ class MyVpnService : VpnService() {
                     } catch (_: Throwable) {}
                 }
 
-                // ✅ 2. أعد تأكيد WakeLock
                 acquireWakeLock()
-
-                // ✅ 3. أعد جدولة SafetyNet
                 scheduleSafetyNetJob()
 
-                // ✅ 4. أعد تأكيد foreground
                 try {
                     startForegroundSafe(
                         buildNotification(
@@ -603,7 +584,6 @@ class MyVpnService : VpnService() {
                 acquireWakeLock()
             }
             level >= TRIM_MEMORY_UI_HIDDEN -> {
-                // ✅ UI مخفي — لا شيء (الخدمة foreground)
                 Log.d(TAG, "onTrimMemory UI_HIDDEN level=$level")
             }
         }
@@ -933,6 +913,9 @@ class MyVpnService : VpnService() {
         }
     }
 
+    // ==================================================================
+    // ✅ buildNotification — معدّل لاستخدام أيقونة التطبيق
+    // ==================================================================
     private fun buildNotification(text: String): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
@@ -950,10 +933,18 @@ class MyVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        // ✅ Large Icon — العلم السوري الملوّن كاملاً (يظهر في الإشعار المنسدل)
+        val largeIcon = try {
+            BitmapFactory.decodeResource(resources, R.drawable.ic_notification_large)
+        } catch (_: Throwable) { null }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("My VPN")
+            .setContentTitle("SY VPN")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setSmallIcon(R.drawable.ic_notification)        // ⭐ نجوم بيضاء — شريط الحالة
+            .apply {
+                if (largeIcon != null) setLargeIcon(largeIcon)  // 🟢⚪⭐⭐⭐ العلم الملوّن — الإشعار المنسدل
+            }
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOnlyAlertOnce(true)
