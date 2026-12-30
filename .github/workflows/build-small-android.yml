@@ -282,7 +282,7 @@ jobs:
         run: flutter pub get
 
       # ==================================================================
-      # ✅ جديد (1): توليد أيقونة التطبيق + أيقونة الإشعارات
+      # ✅ توليد أيقونة التطبيق + أيقونة الإشعارات
       # ==================================================================
       - name: 📦 Install Python Pillow
         run: pip install --quiet Pillow
@@ -331,7 +331,7 @@ jobs:
           PY
 
           echo "============================================================"
-          echo "3) ic_notification_large.png — العلم الملوّن (من app_icon.png)"
+          echo "3) ic_notification_large.png — العلم الملوّن"
           echo "============================================================"
           if [ -f assets/icon/app_icon.png ]; then
             python3 - <<'PY'
@@ -368,14 +368,10 @@ jobs:
           echo "============================================================"
           echo "5) التحقق النهائي"
           echo "============================================================"
-          echo "--- ic_notification files ---"
           find android/app/src/main/res -name "ic_notification*.png" -ls || true
-          echo "--- launcher_icon files ---"
           find android/app/src/main/res -name "launcher_icon.png" -ls || true
-          echo "--- colors.xml ---"
           cat android/app/src/main/res/values/colors.xml
 
-      # ✅ تصحيح MyVpnService.kt تلقائياً (احتياطي إن كانت النسخة قديمة)
       - name: 🧪 Ensure MyVpnService uses ic_notification
         run: |
           SVC=$(find android/app/src/main -name "MyVpnService.kt" | head -1)
@@ -388,13 +384,11 @@ jobs:
           echo "--- Before patch ---"
           grep -n "setSmallIcon\|setLargeIcon\|CHANNEL_ID" "$SVC" || true
 
-          # استبدل أي setSmallIcon بـ ic_notification
           if grep -q "ic_lock_lock" "$SVC"; then
             echo "⚠️ Found ic_lock_lock → replacing with ic_notification"
             sed -i -E 's/\.setSmallIcon\([^)]+\)/.setSmallIcon(R.drawable.ic_notification)/g' "$SVC"
           fi
 
-          # غيّر CHANNEL_ID لإجبار قناة جديدة (لتفادي كاش القناة القديمة)
           sed -i -E 's/(private const val CHANNEL_ID = ")[^"]+(")/\1vpn_channel_v3\2/' "$SVC" || true
 
           echo "--- After patch ---"
@@ -423,7 +417,7 @@ jobs:
             --dart-define=SUBSCRIPTION_TIMEOUT_SEC=15
 
       # ==================================================================
-      # 🔍 جديد (2): تحقق من وجود الأيقونات داخل APK
+      # 🔍 التحقق من وجود الأيقونات داخل APK
       # ==================================================================
       - name: 🔍 Verify icons inside APK
         if: always()
