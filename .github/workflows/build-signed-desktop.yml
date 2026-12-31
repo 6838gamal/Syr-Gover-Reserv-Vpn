@@ -160,9 +160,6 @@ jobs:
           }
           if ($failed.Count -gt 0) { Write-Error "Signing failed: $($failed -join ', ')"; exit 1 }
 
-      # ============================================================
-      # Create sign helper (needed by Inno Setup SignTool)
-      # ============================================================
       - name: Create sign helper
         shell: pwsh
         env:
@@ -178,14 +175,11 @@ jobs:
           )
           ($lines -join "`r`n") | Set-Content -Path "sign-helper.bat" -Encoding ASCII
 
-      # ============================================================
-      # Compile Inno Setup installer (STATIC installer/installer.iss)
-      # ============================================================
       - name: Compile Inno Setup installer
         shell: pwsh
         run: |
-          if (-not (Test-Path "installer\installer.iss")) {
-            Write-Error "installer\installer.iss not found"; exit 1
+          if (-not (Test-Path "windows\installer\installer.iss")) {
+            Write-Error "windows\installer\installer.iss not found"; exit 1
           }
           New-Item -ItemType Directory -Force -Path "build\installer" | Out-Null
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -193,7 +187,7 @@ jobs:
           & $iscc "/Smysigntool=$bat `$f" `
             "/DMyAppVersion=$env:APP_VERSION" `
             "/DMyAppVersionInfo=$env:APP_VERSION.0" `
-            "installer\installer.iss"
+            "windows\installer\installer.iss"
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Sign final Inno Setup installer
@@ -215,21 +209,21 @@ jobs:
             "$($installer.FullName)"
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      # ============================================================
-      # Compile NSIS installer (STATIC installer/installer.nsi)
-      # ============================================================
       - name: Compile NSIS installer
         shell: pwsh
         run: |
-          if (Test-Path "installer\installer.nsi") {
+          if (Test-Path "windows\installer\installer.nsi") {
             New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
-            & "C:\Program Files (x86)\NSIS\makensis.exe" "installer\installer.nsi"
-            if ($LASTEXITCODE -ne 0) { exit 1 }
+            Push-Location "windows\installer"
+            & "C:\Program Files (x86)\NSIS\makensis.exe" "installer.nsi"
+            $rc = $LASTEXITCODE
+            Pop-Location
+            if ($rc -ne 0) { exit 1 }
             if (-not (Test-Path "release-out\installer.exe")) {
               Write-Error "NSIS installer not created"; exit 1
             }
           } else {
-            Write-Warning "installer\installer.nsi not found — skipping NSIS"
+            Write-Warning "windows\installer\installer.nsi not found — skipping NSIS"
           }
 
       - name: Sign NSIS installer
@@ -290,8 +284,8 @@ jobs:
         with:
           name: build-logs
           path: |
-            installer\installer.iss
-            installer\installer.nsi
+            windows\installer\installer.iss
+            windows\installer\installer.nsi
             sign-helper.bat
           retention-days: 7
           if-no-files-found: ignore
