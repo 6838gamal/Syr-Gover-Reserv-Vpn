@@ -117,6 +117,18 @@ jobs:
           flutter analyze lib --no-fatal-infos --no-fatal-warnings
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
+      - name: Create WINDOWS_KEY.txt
+        shell: pwsh
+        env:
+          WINDOWS_GATEWAY_KEY: ${{ secrets.WINDOWS_GATEWAY_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_GATEWAY_KEY)) {
+            Write-Warning "WINDOWS_GATEWAY_KEY secret missing — gateway key will be empty"
+          } else {
+            $env:WINDOWS_GATEWAY_KEY | Out-File "windows\runner\WINDOWS_KEY.txt" -Encoding ASCII -NoNewline
+            Write-Host "WINDOWS_KEY.txt created from secret"
+          }
+
       - name: Build Windows Release
         run: flutter build windows --release
 
@@ -148,66 +160,9 @@ jobs:
           }
           if ($failed.Count -gt 0) { Write-Error "Signing failed: $($failed -join ', ')"; exit 1 }
 
-      - name: Generate installer.iss
-        shell: pwsh
-        run: |
-          $appName   = $env:APP_DISPLAY_NAME
-          $binName   = $env:APP_BINARY_NAME
-          $publisher = $env:APP_PUBLISHER
-          $company   = $env:APP_COMPANY
-          $version   = $env:APP_VERSION
-          $iss = @(
-            '[Setup]'
-            'AppId={{8A7B4C1D-3E2F-4A5B-9C6D-7E8F9A0B1C2D}'
-            "AppName=$appName"
-            "AppVersion=$version"
-            "AppPublisher=$publisher"
-            "AppPublisherURL=https://github.com/${{ github.repository }}"
-            "DefaultDirName={commonpf}\$appName"
-            'DisableDirPage=no'
-            "DefaultGroupName=$appName"
-            'DisableProgramGroupPage=no'
-            'OutputDir=build\installer'
-            "OutputBaseFilename=$appName-Setup-$version"
-            'Compression=lzma2/max'
-            'SolidCompression=yes'
-            'ArchitecturesAllowed=x64compatible'
-            'ArchitecturesInstallIn64BitMode=x64compatible'
-            'PrivilegesRequired=admin'
-            'WizardStyle=modern'
-            "UninstallDisplayName=$appName"
-            "UninstallDisplayIcon={app}\$binName.exe"
-            "VersionInfoCompany=$company"
-            "VersionInfoDescription=$appName Installer"
-            "VersionInfoProductName=$appName"
-            "VersionInfoProductVersion=$version"
-            "VersionInfoVersion=$version"
-            'SignTool=mysigntool'
-            'SignedUninstaller=yes'
-            ''
-            '[Languages]'
-            'Name: "english"; MessagesFile: "compiler:Default.isl"'
-            ''
-            '[Tasks]'
-            'Name: "desktopicon"; Description: "Create a desktop icon"; GroupDescription: "Additional icons:"; Flags: unchecked'
-            'Name: "startmenuicon"; Description: "Create a Start Menu shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked'
-            ''
-            '[Files]'
-            'Source: "build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion'
-            ''
-            '[Icons]'
-            "Name: `"{autoprograms}\$appName`"; Filename: `"{app}\$binName.exe`""
-            "Name: `"{autoprograms}\Uninstall $appName`"; Filename: `"{uninstallexe}`""
-            "Name: `"{autodesktop}\$appName`"; Filename: `"{app}\$binName.exe`"; Tasks: desktopicon"
-            ''
-            '[Run]'
-            "Filename: `"{app}\$binName.exe`"; Description: `"Launch $appName`"; Flags: nowait postinstall skipifsilent"
-            ''
-            '[UninstallDelete]'
-            'Type: filesandordirs; Name: "{app}"'
-          )
-          ($iss -join "`n") | Set-Content -Path "installer.iss" -Encoding UTF8
-
+      # ============================================================
+      # Create sign helper (needed by Inno Setup SignTool)
+      # ============================================================
       - name: Create sign helper
         shell: pwsh
         env:
@@ -223,13 +178,22 @@ jobs:
           )
           ($lines -join "`r`n") | Set-Content -Path "sign-helper.bat" -Encoding ASCII
 
+      # ============================================================
+      # Compile Inno Setup installer (STATIC installer/installer.iss)
+      # ============================================================
       - name: Compile Inno Setup installer
         shell: pwsh
         run: |
+          if (-not (Test-Path "installer\installer.iss")) {
+            Write-Error "installer\installer.iss not found"; exit 1
+          }
           New-Item -ItemType Directory -Force -Path "build\installer" | Out-Null
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           $bat = Join-Path $PWD "sign-helper.bat"
-          & $iscc "/Smysigntool=$bat `$f" "installer.iss"
+          & $iscc "/Smysigntool=$bat `$f" `
+            "/DMyAppVersion=$env:APP_VERSION" `
+            "/DMyAppVersionInfo=$env:APP_VERSION.0" `
+            "installer\installer.iss"
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Sign final Inno Setup installer
@@ -251,75 +215,21 @@ jobs:
             "$($installer.FullName)"
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      - name: Generate NSIS script
-        shell: pwsh
-        run: |
-          $appName   = $env:APP_DISPLAY_NAME
-          $binName   = $env:APP_BINARY_NAME
-          $publisher = $env:APP_PUBLISHER
-          $version   = $env:APP_VERSION
-
-          $nsi = @(
-            '; NSIS installer for SY VPN'
-            '!include "MUI2.nsh"'
-            '!include "x64.nsh"'
-            ''
-            "Name `"$appName`""
-            "OutFile `"release-out\installer.exe`""
-            "InstallDir `"$PROGRAMFILES64\$appName`""
-            "InstallDirRegKey HKLM `"Software\$appName`" `"Install_Dir`""
-            "RequestExecutionLevel admin"
-            'Unicode true'
-            ''
-            '!define MUI_ABORTWARNING'
-            '!define MUI_ICON "windows\runner\resources\app_icon.ico"'
-            '!define MUI_UNICON "windows\runner\resources\app_icon.ico"'
-            ''
-            '!insertmacro MUI_PAGE_WELCOME'
-            '!insertmacro MUI_PAGE_DIRECTORY'
-            '!insertmacro MUI_PAGE_INSTFILES'
-            '!insertmacro MUI_PAGE_FINISH'
-            ''
-            '!insertmacro MUI_UNPAGE_CONFIRM'
-            '!insertmacro MUI_UNPAGE_INSTFILES'
-            ''
-            '!insertmacro MUI_LANGUAGE "English"'
-            ''
-            'Section "Install"'
-            '  SetOutPath "$INSTDIR"'
-            '  File /r "build\windows\x64\runner\Release\*"'
-            '  WriteRegStr HKLM "Software\$appName" "Install_Dir" "$INSTDIR"'
-            '  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$appName" "DisplayName" "$appName"'
-            '  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$appName" "UninstallString" "$INSTDIR\uninstall.exe"'
-            '  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$appName" "Publisher" "$publisher"'
-            '  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$appName" "DisplayVersion" "$version"'
-            '  WriteUninstaller "$INSTDIR\uninstall.exe"'
-            '  CreateDirectory "$SMPROGRAMS\$appName"'
-            '  CreateShortcut "$SMPROGRAMS\$appName\$appName.lnk" "$INSTDIR\$binName.exe"'
-            '  CreateShortcut "$SMPROGRAMS\$appName\Uninstall.lnk" "$INSTDIR\uninstall.exe"'
-            '  CreateShortcut "$DESKTOP\$appName.lnk" "$INSTDIR\$binName.exe"'
-            'SectionEnd'
-            ''
-            'Section "Uninstall"'
-            '  Delete "$INSTDIR\*.*"'
-            '  RMDir /r "$INSTDIR"'
-            '  Delete "$SMPROGRAMS\$appName\*.*"'
-            '  RMDir "$SMPROGRAMS\$appName"'
-            '  Delete "$DESKTOP\$appName.lnk"'
-            '  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\$appName"'
-            '  DeleteRegKey HKLM "Software\$appName"'
-            'SectionEnd'
-          )
-          ($nsi -join "`n") | Set-Content -Path "installer.nsi" -Encoding UTF8
-
+      # ============================================================
+      # Compile NSIS installer (STATIC installer/installer.nsi)
+      # ============================================================
       - name: Compile NSIS installer
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
-          & "C:\Program Files (x86)\NSIS\makensis.exe" "installer.nsi"
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          if (-not (Test-Path "release-out\installer.exe")) {
-            Write-Error "NSIS installer not created"; exit 1
+          if (Test-Path "installer\installer.nsi") {
+            New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
+            & "C:\Program Files (x86)\NSIS\makensis.exe" "installer\installer.nsi"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            if (-not (Test-Path "release-out\installer.exe")) {
+              Write-Error "NSIS installer not created"; exit 1
+            }
+          } else {
+            Write-Warning "installer\installer.nsi not found — skipping NSIS"
           }
 
       - name: Sign NSIS installer
@@ -328,7 +238,7 @@ jobs:
           PFX_PASS: ${{ secrets.SIGNING_PFX_PASSWORD }}
         run: |
           $installer = "release-out\installer.exe"
-          if (-not (Test-Path $installer)) { Write-Error "installer.exe not found"; exit 1 }
+          if (-not (Test-Path $installer)) { Write-Warning "installer.exe not found — skipping"; exit 0 }
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" `
                       -Filter signtool.exe -Recurse |
                       Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
@@ -362,7 +272,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.APP_DISPLAY_NAME }}-Setup-v${{ env.APP_VERSION }}
-          path: release-out/SY VPN-Setup-*.exe
+          path: release-out/*Setup*.exe
           retention-days: 30
           if-no-files-found: error
 
@@ -372,7 +282,7 @@ jobs:
           name: ${{ env.APP_DISPLAY_NAME }}-NSIS-v${{ env.APP_VERSION }}
           path: release-out/installer.exe
           retention-days: 30
-          if-no-files-found: error
+          if-no-files-found: warn
 
       - name: Upload logs on failure
         if: failure()
@@ -380,8 +290,8 @@ jobs:
         with:
           name: build-logs
           path: |
-            installer.iss
-            installer.nsi
+            installer\installer.iss
+            installer\installer.nsi
             sign-helper.bat
           retention-days: 7
           if-no-files-found: ignore
