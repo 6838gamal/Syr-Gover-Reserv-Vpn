@@ -1,10 +1,22 @@
 #define MyAppName "SY VPN"
 #define MyAppPublisher "RAHIM INTERNATIONAL GLOBAL"
 #define MyAppExeName "sy_vpn.exe"
-#define MyAppVersion "1.0.0"
-#define MyAppVersionInfo "1.0.0.0"
-#define MyAppSourceDir "build\windows\x64\runner\Release"
-#define MyAppOutputDir "build\installer"
+
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
+
+#ifndef MyAppVersionInfo
+  #define MyAppVersionInfo "1.0.0.0"
+#endif
+
+#ifndef MyAppSourceDir
+  #define MyAppSourceDir "build\windows\x64\runner\Release"
+#endif
+
+#ifndef MyAppOutputDir
+  #define MyAppOutputDir "build\installer"
+#endif
 
 [Setup]
 AppId={{8A7B4C1D-3E2F-4A5B-9C6D-7E8F9A0B1C2D}
@@ -31,6 +43,8 @@ VersionInfoDescription={#MyAppName} Installer
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
 VersionInfoVersion={#MyAppVersionInfo}
+SignTool=mysigntool
+SignedUninstaller=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
