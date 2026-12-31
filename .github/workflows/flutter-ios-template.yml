@@ -1,15 +1,17 @@
 name: Generate Flutter Template
 
 on:
+  push:
+    branches: [ main ]
   workflow_dispatch:
     inputs:
       app_name:
         description: 'Flutter project name (lowercase_with_underscores)'
-        required: true
+        required: false
         default: 'my_app'
       org:
-        description: 'Organization (used for bundle id prefix)'
-        required: true
+        description: 'Organization (bundle id prefix)'
+        required: false
         default: 'com.example'
       platforms:
         description: 'Platforms (comma separated: ios,android,web)'
@@ -23,16 +25,22 @@ on:
 jobs:
   generate-template:
     name: Generate Flutter Template with iOS
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
 
     steps:
       # ============================================
-      # 1) إعداد Flutter
+      # 1) Checkout
+      # ============================================
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ============================================
+      # 2) Setup Flutter
       # ============================================
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: ${{ github.event.inputs.flutter_version }}
+          flutter-version: ${{ github.event.inputs.flutter_version || '3.24.x' }}
           channel: stable
           cache: true
 
@@ -40,13 +48,13 @@ jobs:
         run: flutter --version
 
       # ============================================
-      # 2) إنشاء القالب
+      # 3) Create Flutter template with iOS folder
       # ============================================
       - name: Create Flutter template
         run: |
-          APP_NAME="${{ github.event.inputs.app_name }}"
-          ORG="${{ github.event.inputs.org }}"
-          PLATFORMS="${{ github.event.inputs.platforms }}"
+          APP_NAME="${{ github.event.inputs.app_name || 'my_app' }}"
+          ORG="${{ github.event.inputs.org || 'com.example' }}"
+          PLATFORMS="${{ github.event.inputs.platforms || 'ios,android' }}"
 
           echo "📦 Creating Flutter project: $APP_NAME"
           echo "🏢 Org: $ORG"
@@ -58,35 +66,32 @@ jobs:
             --project-name "$APP_NAME" \
             "$APP_NAME"
 
-          echo "✅ Project created:"
-          ls -la "$APP_NAME"
+          echo "✅ Project created"
 
       # ============================================
-      # 3) تثبيت الاعتماديات (لضمان سلامة pubspec)
-      # ============================================
-      - name: Flutter pub get
-        working-directory: ${{ github.event.inputs.app_name }}
-        run: flutter pub get
-
-      # ============================================
-      # 4) (اختياري) تثبيت CocoaPods للتحقق من ios
+      # 4) Verify iOS folder
       # ============================================
       - name: Verify iOS folder
-        working-directory: ${{ github.event.inputs.app_name }}
         run: |
+          APP_NAME="${{ github.event.inputs.app_name || 'my_app' }}"
           echo "📁 iOS folder contents:"
-          ls -la ios/
-          echo "📄 Podfile exists:"
-          test -f ios/Podfile && echo "✅ Yes" || echo "❌ No"
-          echo "📄 Runner.xcodeproj exists:"
-          test -d ios/Runner.xcodeproj && echo "✅ Yes" || echo "❌ No"
+          ls -la "$APP_NAME/ios/"
+          echo ""
+          echo "📄 Podfile:"
+          test -f "$APP_NAME/ios/Podfile" && echo "✅ exists" || echo "❌ missing"
+          echo "📄 Runner.xcodeproj:"
+          test -d "$APP_NAME/ios/Runner.xcodeproj" && echo "✅ exists" || echo "❌ missing"
+          echo "📄 Runner.xcworkspace:"
+          test -d "$APP_NAME/ios/Runner.xcworkspace" && echo "✅ exists" || echo "❌ missing"
+          echo "📄 Info.plist:"
+          test -f "$APP_NAME/ios/Runner/Info.plist" && echo "✅ exists" || echo "❌ missing"
 
       # ============================================
-      # 5) ضغط القالب كـ zip
+      # 5) Zip template (clean version, no build artifacts)
       # ============================================
       - name: Zip template
         run: |
-          APP_NAME="${{ github.event.inputs.app_name }}"
+          APP_NAME="${{ github.event.inputs.app_name || 'my_app' }}"
           cd "$APP_NAME"
           zip -r "../${APP_NAME}-template.zip" . \
             -x "build/*" \
@@ -99,21 +104,21 @@ jobs:
           ls -lh "${APP_NAME}-template.zip"
 
       # ============================================
-      # 6) رفع القالب المضغوط
+      # 6) Upload full template zip
       # ============================================
       - name: Upload template zip
         uses: actions/upload-artifact@v4
         with:
-          name: flutter-template-${{ github.event.inputs.app_name }}
-          path: ${{ github.event.inputs.app_name }}-template.zip
+          name: flutter-template-${{ github.event.inputs.app_name || 'my_app' }}
+          path: ${{ github.event.inputs.app_name || 'my_app' }}-template.zip
           retention-days: 30
 
       # ============================================
-      # 7) رفع مجلد ios منفصلاً (للاستخدام المباشر)
+      # 7) Upload iOS folder only
       # ============================================
       - name: Upload iOS folder only
         uses: actions/upload-artifact@v4
         with:
-          name: ios-folder-${{ github.event.inputs.app_name }}
-          path: ${{ github.event.inputs.app_name }}/ios/
+          name: ios-folder-${{ github.event.inputs.app_name || 'my_app' }}
+          path: ${{ github.event.inputs.app_name || 'my_app' }}/ios/
           retention-days: 30
