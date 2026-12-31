@@ -2,15 +2,15 @@
 !include "x64.nsh"
 
 Name "SY VPN"
-OutFile "..\release-out\installer.exe"
+OutFile "..\..\release-out\installer.exe"
 InstallDir "$PROGRAMFILES64\SY VPN"
 InstallDirRegKey HKLM "Software\SY VPN" "Install_Dir"
 RequestExecutionLevel admin
 Unicode true
 
 !define MUI_ABORTWARNING
-!define MUI_ICON "..\windows\runner\resources\app_icon.ico"
-!define MUI_UNICON "..\windows\runner\resources\app_icon.ico"
+!define MUI_ICON "..\runner\resources\app_icon.ico"
+!define MUI_UNICON "..\runner\resources\app_icon.ico"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -24,7 +24,7 @@ Unicode true
 
 Section "Install"
   SetOutPath "$INSTDIR"
-  File /r "..\build\windows\x64\runner\Release\*"
+  File /r "..\..\build\windows\x64\runner\Release\*"
   WriteRegStr HKLM "Software\SY VPN" "Install_Dir" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SY VPN" "DisplayName" "SY VPN"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\SY VPN" "UninstallString" "$INSTDIR\uninstall.exe"
