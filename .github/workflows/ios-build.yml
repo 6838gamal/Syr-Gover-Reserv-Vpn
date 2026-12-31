@@ -11,15 +11,9 @@ jobs:
     runs-on: macos-latest
 
     steps:
-      # ============================================
-      # 1) Checkout
-      # ============================================
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # ============================================
-      # 2) Setup Flutter
-      # ============================================
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -30,20 +24,27 @@ jobs:
       - name: Flutter version
         run: flutter --version
 
-      # ============================================
-      # 3) Install dependencies
-      # ============================================
-      - name: Flutter pub get
-        run: flutter pub get
-
-      - name: Install CocoaPods dependencies
+      # ✅ تنظيف وإعادة توليد الملفات الأساسية
+      - name: Flutter clean & pub get
         run: |
-          cd ios
-          pod install --repo-update
+          flutter clean
+          flutter pub get
 
-      # ============================================
-      # 4) Import Code Signing Certificate
-      # ============================================
+      # ✅ تحقق من Podfile (وحذفه إن كان تالفاً)
+      - name: Validate Podfile
+        run: |
+          echo "📄 Podfile first 30 lines:"
+          head -30 ios/Podfile
+          echo ""
+          if ! grep -q "def flutter_root" ios/Podfile; then
+            echo "⚠️ Podfile is invalid, regenerating..."
+            rm -f ios/Podfile ios/Podfile.lock
+            flutter create --platforms=ios .
+          else
+            echo "✅ Podfile looks valid"
+          fi
+
+      # ✅ استيراد الشهادة
       - name: Import Code Signing Certificate
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
@@ -62,9 +63,7 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
           security list-keychain -d user -s $KEYCHAIN_PATH
 
-      # ============================================
-      # 5) Install Provisioning Profile
-      # ============================================
+      # ✅ استيراد Provisioning Profile
       - name: Install Provisioning Profile
         env:
           PROVISIONING_PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
@@ -75,9 +74,7 @@ jobs:
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           cp $PP_PATH ~/Library/MobileDevice/Provisioning\ Profiles/${PROVISIONING_PROFILE_NAME}.mobileprovision
 
-      # ============================================
-      # 6) Create ExportOptions.plist dynamically
-      # ============================================
+      # ✅ إنشاء ExportOptions.plist
       - name: Create ExportOptions.plist
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -110,31 +107,24 @@ jobs:
           </dict>
           </plist>
           EOF
-          echo "✅ ExportOptions.plist created:"
-          cat $RUNNER_TEMP/ExportOptions.plist
+          echo "✅ ExportOptions.plist created"
 
-      # ============================================
-      # 7) Update Bundle Identifier in Xcode project
-      # ============================================
+      # ✅ تحديث Bundle ID
       - name: Set Bundle Identifier
         env:
           BUNDLE_ID: ${{ secrets.BUNDLE_ID }}
         run: |
           PBXPROJ="ios/Runner.xcodeproj/project.pbxproj"
           sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER = .*/PRODUCT_BUNDLE_IDENTIFIER = ${BUNDLE_ID};/" $PBXPROJ
-          echo "✅ Bundle ID updated to ${BUNDLE_ID}"
+          echo "✅ Bundle ID updated"
 
-      # ============================================
-      # 8) Build IPA
-      # ============================================
+      # ✅ بناء IPA (Flutter يتولى pod install تلقائياً)
       - name: Build Flutter IPA
         run: |
           flutter build ipa --release \
             --export-options-plist=$RUNNER_TEMP/ExportOptions.plist
 
-      # ============================================
-      # 9) Upload IPA
-      # ============================================
+      # ✅ رفع المخرجات
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -142,9 +132,6 @@ jobs:
           path: build/ios/ipa/*.ipa
           retention-days: 30
 
-      # ============================================
-      # 10) Cleanup keychain
-      # ============================================
       - name: Cleanup keychain
         if: always()
         run: security delete-keychain $RUNNER_TEMP/app-signing.keychain-db || true
