@@ -45,7 +45,6 @@ bool IsRunningAsAdmin() {
   return isAdmin != FALSE;
 }
 
-// يرفع الصلاحيات عند الحاجة فقط (عند الاتصال بـ VPN)
 bool EnsureElevated() {
   if (IsRunningAsAdmin()) return true;
   wchar_t exePath[MAX_PATH];
@@ -511,13 +510,13 @@ void VPNChannelHandler::SetupMethodChannel() {
             if (deepScan == "true") deep_scan = true;
             if (healthCheck == "true") health_check = true;
 
-            // ✅ رفع الصلاحيات عند الحاجة فقط
             if (!IsRunningAsAdmin()) {
               if (!EnsureElevated()) {
                 result->Error("ELEVATION_REQUIRED",
                     "VPN needs administrator privileges. Please run as administrator.");
                 return;
               }
+              PostQuitMessage(0);
               result->Success(flutter::EncodableValue(true));
               return;
             }
