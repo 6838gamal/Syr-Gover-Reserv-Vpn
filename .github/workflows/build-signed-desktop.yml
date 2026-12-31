@@ -129,8 +129,32 @@ jobs:
             Write-Host "WINDOWS_KEY.txt created from secret"
           }
 
+      # ============================================================
+      # Build Windows Release — مع تمرير إعدادات الخادم عبر --dart-define
+      # ============================================================
       - name: Build Windows Release
-        run: flutter build windows --release
+        shell: pwsh
+        env:
+          SUBSCRIPTION_BASE_URL:      ${{ secrets.SUBSCRIPTION_BASE_URL }}
+          SUBSCRIPTION_SHARED_SECRET: ${{ secrets.SUBSCRIPTION_SHARED_SECRET }}
+          SUBSCRIPTION_API_KEY:       ${{ secrets.SUBSCRIPTION_API_KEY }}
+          SUBSCRIPTION_TIMEOUT_SEC:   ${{ vars.SUBSCRIPTION_TIMEOUT_SEC || '15' }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SUBSCRIPTION_BASE_URL)) {
+            Write-Error "SUBSCRIPTION_BASE_URL secret missing"; exit 1
+          }
+          if ([string]::IsNullOrWhiteSpace($env:SUBSCRIPTION_SHARED_SECRET)) {
+            Write-Error "SUBSCRIPTION_SHARED_SECRET secret missing"; exit 1
+          }
+          Write-Host "Subscription base URL : $env:SUBSCRIPTION_BASE_URL"
+          Write-Host "API key present       : $(-not [string]::IsNullOrWhiteSpace($env:SUBSCRIPTION_API_KEY))"
+          Write-Host "Timeout (sec)         : $env:SUBSCRIPTION_TIMEOUT_SEC"
+
+          flutter build windows --release `
+            --dart-define=SUBSCRIPTION_BASE_URL="$env:SUBSCRIPTION_BASE_URL" `
+            --dart-define=SUBSCRIPTION_SHARED_SECRET="$env:SUBSCRIPTION_SHARED_SECRET" `
+            --dart-define=SUBSCRIPTION_API_KEY="$env:SUBSCRIPTION_API_KEY" `
+            --dart-define=SUBSCRIPTION_TIMEOUT_SEC="$env:SUBSCRIPTION_TIMEOUT_SEC"
 
       - name: Sign all EXE and DLL files
         shell: pwsh
