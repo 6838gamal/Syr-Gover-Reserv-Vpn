@@ -1,4 +1,4 @@
-name: Build iOS IPA
+name: Build Flutter iOS IPA
 
 on:
   push:
@@ -7,30 +7,43 @@ on:
 
 jobs:
   build-ios:
-    name: Build iOS App
-    runs-on: macos-14
+    name: Build iOS IPA
+    runs-on: macos-latest
 
     steps:
+      # ============================================
+      # 1) Checkout
+      # ============================================
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js (إن كان المشروع React Native / Flutter)
-        uses: actions/setup-node@v4
+      # ============================================
+      # 2) Setup Flutter
+      # ============================================
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
         with:
-          node-version: '20'
+          flutter-version: '3.24.x'
+          channel: stable
+          cache: true
 
-      - name: Setup Ruby & Bundler
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: '3.2'
-          bundler-cache: true
+      - name: Flutter version
+        run: flutter --version
 
-      - name: Install dependencies
+      # ============================================
+      # 3) Install dependencies
+      # ============================================
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Install CocoaPods dependencies
         run: |
           cd ios
-          bundle install
-          bundle exec pod install
+          pod install --repo-update
 
+      # ============================================
+      # 4) Import Code Signing Certificate
+      # ============================================
       - name: Import Code Signing Certificate
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
@@ -49,6 +62,9 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
           security list-keychain -d user -s $KEYCHAIN_PATH
 
+      # ============================================
+      # 5) Install Provisioning Profile
+      # ============================================
       - name: Install Provisioning Profile
         env:
           PROVISIONING_PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
@@ -57,33 +73,78 @@ jobs:
           PP_PATH=$RUNNER_TEMP/build_pp.mobileprovision
           echo -n "$PROVISIONING_PROFILE_BASE64" | base64 --decode -o $PP_PATH
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
-          cp $PP_PATH ~/Library/MobileDevice/Provisioning\ Profiles/$PROVISIONING_PROFILE_NAME.mobileprovision
+          cp $PP_PATH ~/Library/MobileDevice/Provisioning\ Profiles/${PROVISIONING_PROFILE_NAME}.mobileprovision
 
-      - name: Build & Archive
+      # ============================================
+      # 6) Create ExportOptions.plist dynamically
+      # ============================================
+      - name: Create ExportOptions.plist
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          BUNDLE_ID: ${{ secrets.BUNDLE_ID }}
+          PROVISIONING_PROFILE_NAME: ${{ secrets.PROVISIONING_PROFILE_NAME }}
         run: |
-          cd ios
-          xcodebuild -workspace YourApp.xcworkspace \
-            -scheme YourApp \
-            -configuration Release \
-            -archivePath $RUNNER_TEMP/YourApp.xcarchive \
-            -sdk iphoneos \
-            -allowProvisioningUpdates \
-            archive
+          cat > $RUNNER_TEMP/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+            "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>method</key>
+              <string>ad-hoc</string>
+              <key>teamID</key>
+              <string>${APPLE_TEAM_ID}</string>
+              <key>signingStyle</key>
+              <string>manual</string>
+              <key>provisioningProfiles</key>
+              <dict>
+                  <key>${BUNDLE_ID}</key>
+                  <string>${PROVISIONING_PROFILE_NAME}</string>
+              </dict>
+              <key>compileBitcode</key>
+              <false/>
+              <key>stripSwiftSymbols</key>
+              <true/>
+              <key>thinning</key>
+              <string>&lt;none&gt;</string>
+          </dict>
+          </plist>
+          EOF
+          echo "✅ ExportOptions.plist created:"
+          cat $RUNNER_TEMP/ExportOptions.plist
 
-      - name: Export IPA
+      # ============================================
+      # 7) Update Bundle Identifier in Xcode project
+      # ============================================
+      - name: Set Bundle Identifier
+        env:
+          BUNDLE_ID: ${{ secrets.BUNDLE_ID }}
         run: |
-          xcodebuild -exportArchive \
-            -archivePath $RUNNER_TEMP/YourApp.xcarchive \
-            -exportPath $RUNNER_TEMP/export \
-            -exportOptionsPlist ios/ExportOptions.plist \
-            -allowProvisioningUpdates
+          PBXPROJ="ios/Runner.xcodeproj/project.pbxproj"
+          sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER = .*/PRODUCT_BUNDLE_IDENTIFIER = ${BUNDLE_ID};/" $PBXPROJ
+          echo "✅ Bundle ID updated to ${BUNDLE_ID}"
 
+      # ============================================
+      # 8) Build IPA
+      # ============================================
+      - name: Build Flutter IPA
+        run: |
+          flutter build ipa --release \
+            --export-options-plist=$RUNNER_TEMP/ExportOptions.plist
+
+      # ============================================
+      # 9) Upload IPA
+      # ============================================
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ios-ipa
-          path: $RUNNER_TEMP/export/*.ipa
+          name: flutter-ios-ipa
+          path: build/ios/ipa/*.ipa
+          retention-days: 30
 
-      - name: Clean up keychain
+      # ============================================
+      # 10) Cleanup keychain
+      # ============================================
+      - name: Cleanup keychain
         if: always()
         run: security delete-keychain $RUNNER_TEMP/app-signing.keychain-db || true
