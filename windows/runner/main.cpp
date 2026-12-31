@@ -39,9 +39,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   Log("wWinMain started");
   if (tunnel_mode) Log("mode: tunnel");
 
-  // ✅ لا نطلب UAC هنا. المانيفست asInvoker.
-  // إذا احتاج DXcore.dll صلاحيات مدير، سنرفعها عند الاتصال فقط.
-
   if (!FileExists(L"data\\icudtl.dat")) {
     Log("FATAL: data\\icudtl.dat missing");
     MessageBoxW(nullptr,
