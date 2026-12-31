@@ -1,0 +1,185 @@
+name: Flutter iOS Build (Template + IPA)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: 'Flutter project name (lowercase, underscores)'
+        required: false
+        default: 'my_app'
+      bundle_id:
+        description: 'iOS Bundle Identifier'
+        required: false
+        default: 'com.example.myapp'
+
+jobs:
+  build-ios:
+    name: Create Flutter Template & Build iOS IPA
+    runs-on: macos-latest
+
+    steps:
+      # ============================================
+      # 1) Checkout (اختياري إن كنت تريد رفع القالب)
+      # ============================================
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ============================================
+      # 2) إعداد Flutter
+      # ============================================
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.x'
+          channel: stable
+          cache: true
+
+      - name: Flutter doctor
+        run: flutter doctor -v
+
+      # ============================================
+      # 3) إنشاء قالب Flutter مع iOS (إذا لم يكن موجوداً)
+      # ============================================
+      - name: Generate Flutter template with iOS
+        run: |
+          APP_NAME="${{ github.event.inputs.app_name || 'my_app' }}"
+          if [ ! -f "pubspec.yaml" ]; then
+            echo "📦 Creating new Flutter template..."
+            flutter create \
+              --org "${{ github.event.inputs.bundle_id || 'com.example' }}" \
+              --platforms=ios,android \
+              --project-name "$APP_NAME" \
+              .
+          else
+            echo "📦 Existing Flutter project found, ensuring ios folder..."
+            if [ ! -d "ios" ]; then
+              flutter create --platforms=ios .
+            fi
+          fi
+          ls -la
+
+      # ============================================
+      # 4) تثبيت الاعتماديات
+      # ============================================
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Install CocoaPods dependencies
+        run: |
+          cd ios
+          pod install --repo-update
+
+      # ============================================
+      # 5) توليد ExportOptions.plist ديناميكياً
+      # ============================================
+      - name: Create ExportOptions.plist
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          BUNDLE_ID: ${{ secrets.BUNDLE_ID }}
+          PROVISIONING_PROFILE_NAME: ${{ secrets.PROVISIONING_PROFILE_NAME }}
+        run: |
+          cat > $RUNNER_TEMP/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+            "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>method</key>
+              <string>ad-hoc</string>
+              <key>teamID</key>
+              <string>${APPLE_TEAM_ID}</string>
+              <key>signingStyle</key>
+              <string>manual</string>
+              <key>provisioningProfiles</key>
+              <dict>
+                  <key>${BUNDLE_ID}</key>
+                  <string>${PROVISIONING_PROFILE_NAME}</string>
+              </dict>
+              <key>compileBitcode</key>
+              <false/>
+              <key>stripSwiftSymbols</key>
+              <true/>
+              <key>thinning</key>
+              <string>&lt;none&gt;</string>
+          </dict>
+          </plist>
+          EOF
+          echo "✅ ExportOptions.plist created:"
+          cat $RUNNER_TEMP/ExportOptions.plist
+
+      # ============================================
+      # 6) استيراد الشهادة و Provisioning Profile
+      # ============================================
+      - name: Import Code Signing Certificate
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          CERTIFICATE_PATH=$RUNNER_TEMP/build_certificate.p12
+          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+
+          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o $CERTIFICATE_PATH
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          security import $CERTIFICATE_PATH -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
+          security list-keychain -d user -s $KEYCHAIN_PATH
+
+      - name: Install Provisioning Profile
+        env:
+          PROVISIONING_PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
+          PROVISIONING_PROFILE_NAME: ${{ secrets.PROVISIONING_PROFILE_NAME }}
+        run: |
+          PP_PATH=$RUNNER_TEMP/build_pp.mobileprovision
+          echo -n "$PROVISIONING_PROFILE_BASE64" | base64 --decode -o $PP_PATH
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          cp $PP_PATH ~/Library/MobileDevice/Provisioning\ Profiles/${PROVISIONING_PROFILE_NAME}.mobileprovision
+
+      # ============================================
+      # 7) تحديث Bundle ID في مشروع iOS
+      # ============================================
+      - name: Set Bundle Identifier in Xcode project
+        env:
+          BUNDLE_ID: ${{ secrets.BUNDLE_ID }}
+        run: |
+          PBXPROJ=$(ls ios/Runner.xcodeproj/project.pbxproj)
+          # استبدال bundle identifier الافتراضي
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier ${BUNDLE_ID}" \
+            ios/Runner/Info.plist || true
+          # تحديث PRODUCT_BUNDLE_IDENTIFIER في pbxproj
+          sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER = .*/PRODUCT_BUNDLE_IDENTIFIER = ${BUNDLE_ID};/" $PBXPROJ
+          echo "✅ Bundle ID updated to ${BUNDLE_ID}"
+
+      # ============================================
+      # 8) بناء IPA
+      # ============================================
+      - name: Build Flutter IPA
+        run: |
+          flutter build ipa --release \
+            --export-options-plist=$RUNNER_TEMP/ExportOptions.plist
+
+      # ============================================
+      # 9) رفع المخرجات
+      # ============================================
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flutter-ios-ipa
+          path: build/ios/ipa/*.ipa
+          retention-days: 30
+
+      - name: Upload iOS folder (template)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-folder
+          path: ios/
+          retention-days: 7
+
+      - name: Cleanup keychain
+        if: always()
+        run: security delete-keychain $RUNNER_TEMP/app-signing.keychain-db || true
