@@ -1,6 +1,6 @@
-#define MyAppName "SyrGoverIpReserv VPN"
-#define MyAppPublisher "UnboundTech UG"
-#define MyAppExeName "SyrGoverIpReservVPN.exe"
+#define MyAppName "SY VPN"
+#define MyAppPublisher "RAHIM INTERNATIONAL GLOBAL"
+#define MyAppExeName "sy_vpn.exe"
 
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
@@ -23,7 +23,7 @@
 #endif
 
 [Setup]
-AppId={{C97AB5D4-D215-4873-AE8D-7D0DAB9AB833}
+AppId={{8A7B4C1D-3E2F-4A5B-9C6D-7E8F9A0B1C2D}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
@@ -31,7 +31,7 @@ DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir={#MyAppOutputDir}
-OutputBaseFilename=DefyxVPN-Windows-Installer-x64
+OutputBaseFilename=SY VPN-Setup-{#MyAppVersion}
 SetupIconFile=..\runner\resources\app_icon.ico
 Compression=lzma2
 SolidCompression=yes
