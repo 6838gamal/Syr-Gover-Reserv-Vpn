@@ -11,11 +11,11 @@
 #endif
 
 #ifndef MyAppSourceDir
-  #define MyAppSourceDir "build\windows\x64\runner\Release"
+  #define MyAppSourceDir "..\..\build\windows\x64\runner\Release"
 #endif
 
 #ifndef MyAppOutputDir
-  #define MyAppOutputDir "build\installer"
+  #define MyAppOutputDir "..\..\build\installer"
 #endif
 
 [Setup]
