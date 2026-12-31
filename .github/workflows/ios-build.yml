@@ -24,27 +24,14 @@ jobs:
       - name: Flutter version
         run: flutter --version
 
-      # ✅ تنظيف وإعادة توليد الملفات الأساسية
       - name: Flutter clean & pub get
         run: |
           flutter clean
           flutter pub get
 
-      # ✅ تحقق من Podfile (وحذفه إن كان تالفاً)
-      - name: Validate Podfile
-        run: |
-          echo "📄 Podfile first 30 lines:"
-          head -30 ios/Podfile
-          echo ""
-          if ! grep -q "def flutter_root" ios/Podfile; then
-            echo "⚠️ Podfile is invalid, regenerating..."
-            rm -f ios/Podfile ios/Podfile.lock
-            flutter create --platforms=ios .
-          else
-            echo "✅ Podfile looks valid"
-          fi
-
-      # ✅ استيراد الشهادة
+      # ============================================
+      # استيراد الشهادة (مع تنظيف base64)
+      # ============================================
       - name: Import Code Signing Certificate
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
@@ -54,7 +41,16 @@ jobs:
           CERTIFICATE_PATH=$RUNNER_TEMP/build_certificate.p12
           KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
 
-          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o $CERTIFICATE_PATH
+          echo "$BUILD_CERTIFICATE_BASE64" | tr -d '\n\r ' | base64 --decode -o $CERTIFICATE_PATH
+
+          echo "📄 Certificate file info:"
+          file $CERTIFICATE_PATH
+          ls -lh $CERTIFICATE_PATH
+
+          if ! file $CERTIFICATE_PATH | grep -q "data"; then
+            echo "❌ Certificate file is not valid .p12"
+            exit 1
+          fi
 
           security create-keychain -p "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
           security set-keychain-settings -lut 21600 $KEYCHAIN_PATH
@@ -63,18 +59,37 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" $KEYCHAIN_PATH
           security list-keychain -d user -s $KEYCHAIN_PATH
 
-      # ✅ استيراد Provisioning Profile
+          echo "✅ Certificate imported successfully"
+
+      # ============================================
+      # استيراد Provisioning Profile
+      # ============================================
       - name: Install Provisioning Profile
         env:
           PROVISIONING_PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}
           PROVISIONING_PROFILE_NAME: ${{ secrets.PROVISIONING_PROFILE_NAME }}
         run: |
           PP_PATH=$RUNNER_TEMP/build_pp.mobileprovision
-          echo -n "$PROVISIONING_PROFILE_BASE64" | base64 --decode -o $PP_PATH
+
+          echo "$PROVISIONING_PROFILE_BASE64" | tr -d '\n\r ' | base64 --decode -o $PP_PATH
+
+          echo "📄 Profile file info:"
+          file $PP_PATH
+          ls -lh $PP_PATH
+
+          if ! file $PP_PATH | grep -q "data"; then
+            echo "❌ Provisioning profile is not valid"
+            exit 1
+          fi
+
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           cp $PP_PATH ~/Library/MobileDevice/Provisioning\ Profiles/${PROVISIONING_PROFILE_NAME}.mobileprovision
 
-      # ✅ إنشاء ExportOptions.plist
+          echo "✅ Provisioning profile installed"
+
+      # ============================================
+      # ExportOptions.plist
+      # ============================================
       - name: Create ExportOptions.plist
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -107,24 +122,31 @@ jobs:
           </dict>
           </plist>
           EOF
-          echo "✅ ExportOptions.plist created"
+          echo "✅ ExportOptions.plist created:"
+          cat $RUNNER_TEMP/ExportOptions.plist
 
-      # ✅ تحديث Bundle ID
+      # ============================================
+      # Bundle ID
+      # ============================================
       - name: Set Bundle Identifier
         env:
           BUNDLE_ID: ${{ secrets.BUNDLE_ID }}
         run: |
           PBXPROJ="ios/Runner.xcodeproj/project.pbxproj"
           sed -i '' "s/PRODUCT_BUNDLE_IDENTIFIER = .*/PRODUCT_BUNDLE_IDENTIFIER = ${BUNDLE_ID};/" $PBXPROJ
-          echo "✅ Bundle ID updated"
+          echo "✅ Bundle ID updated to ${BUNDLE_ID}"
 
-      # ✅ بناء IPA (Flutter يتولى pod install تلقائياً)
+      # ============================================
+      # Build IPA
+      # ============================================
       - name: Build Flutter IPA
         run: |
           flutter build ipa --release \
             --export-options-plist=$RUNNER_TEMP/ExportOptions.plist
 
-      # ✅ رفع المخرجات
+      # ============================================
+      # Upload
+      # ============================================
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
