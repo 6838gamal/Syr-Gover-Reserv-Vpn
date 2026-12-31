@@ -32,15 +32,9 @@ jobs:
       contents: write
 
     steps:
-      # ============================================================
-      # 1) Checkout
-      # ============================================================
       - name: Checkout
         uses: actions/checkout@v4
 
-      # ============================================================
-      # 2) Show config
-      # ============================================================
       - name: Show config
         shell: pwsh
         run: |
@@ -50,9 +44,6 @@ jobs:
           Write-Host "Binary    : $env:APP_BINARY_NAME"
           Write-Host "Version   : $env:APP_VERSION"
 
-      # ============================================================
-      # 3) Decode signing certificate
-      # ============================================================
       - name: Decode signing certificate
         shell: pwsh
         env:
@@ -71,9 +62,6 @@ jobs:
           if ($cert.NotAfter -lt (Get-Date)) { Write-Error "Certificate expired"; exit 1 }
           "PFX_PATH=$pfxPath" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
-      # ============================================================
-      # 4) Install certificate in store
-      # ============================================================
       - name: Install certificate in store
         shell: pwsh
         env:
@@ -86,9 +74,6 @@ jobs:
           Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\LocalMachine\Root" | Out-Null
           Import-Certificate -FilePath $cerPath -CertStoreLocation "Cert:\LocalMachine\TrustedPublisher" | Out-Null
 
-      # ============================================================
-      # 5) Install unzip
-      # ============================================================
       - name: Install unzip
         shell: pwsh
         run: |
@@ -98,15 +83,9 @@ jobs:
             if (Test-Path $gitUnzip) { Copy-Item $gitUnzip "C:\Windows\System32\unzip.exe" -Force }
           }
 
-      # ============================================================
-      # 6) Setup MSBuild
-      # ============================================================
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
-      # ============================================================
-      # 7) Setup Flutter
-      # ============================================================
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -115,21 +94,12 @@ jobs:
           cache: true
           architecture: x64
 
-      # ============================================================
-      # 8) Enable Windows desktop
-      # ============================================================
       - name: Enable Windows desktop
         run: flutter config --enable-windows-desktop
 
-      # ============================================================
-      # 9) Install Inno Setup
-      # ============================================================
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
 
-      # ============================================================
-      # 10) Install NSIS
-      # ============================================================
       - name: Install NSIS
         shell: pwsh
         run: |
@@ -138,30 +108,18 @@ jobs:
             Write-Error "NSIS not installed"; exit 1
           }
 
-      # ============================================================
-      # 11) Flutter pub get
-      # ============================================================
       - name: Flutter pub get
         run: flutter pub get
 
-      # ============================================================
-      # 12) Flutter analyze
-      # ============================================================
       - name: Flutter analyze
         shell: pwsh
         run: |
           flutter analyze lib --no-fatal-infos --no-fatal-warnings
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      # ============================================================
-      # 13) Build Windows Release
-      # ============================================================
       - name: Build Windows Release
         run: flutter build windows --release
 
-      # ============================================================
-      # 14) Sign all EXE and DLL files
-      # ============================================================
       - name: Sign all EXE and DLL files
         shell: pwsh
         env:
@@ -190,9 +148,6 @@ jobs:
           }
           if ($failed.Count -gt 0) { Write-Error "Signing failed: $($failed -join ', ')"; exit 1 }
 
-      # ============================================================
-      # 15) Generate installer.iss (Inno Setup)
-      # ============================================================
       - name: Generate installer.iss
         shell: pwsh
         run: |
@@ -208,8 +163,10 @@ jobs:
             "AppVersion=$version"
             "AppPublisher=$publisher"
             "AppPublisherURL=https://github.com/${{ github.repository }}"
-            "DefaultDirName={autopf}\$appName"
+            "DefaultDirName={commonpf}\$appName"
+            'DisableDirPage=no'
             "DefaultGroupName=$appName"
+            'DisableProgramGroupPage=no'
             'OutputDir=build\installer'
             "OutputBaseFilename=$appName-Setup-$version"
             'Compression=lzma2/max'
@@ -233,13 +190,14 @@ jobs:
             ''
             '[Tasks]'
             'Name: "desktopicon"; Description: "Create a desktop icon"; GroupDescription: "Additional icons:"; Flags: unchecked'
+            'Name: "startmenuicon"; Description: "Create a Start Menu shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked'
             ''
             '[Files]'
             'Source: "build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion'
             ''
             '[Icons]'
-            "Name: `"{group}\$appName`"; Filename: `"{app}\$binName.exe`""
-            "Name: `"{group}\Uninstall $appName`"; Filename: `"{uninstallexe}`""
+            "Name: `"{autoprograms}\$appName`"; Filename: `"{app}\$binName.exe`""
+            "Name: `"{autoprograms}\Uninstall $appName`"; Filename: `"{uninstallexe}`""
             "Name: `"{autodesktop}\$appName`"; Filename: `"{app}\$binName.exe`"; Tasks: desktopicon"
             ''
             '[Run]'
@@ -250,9 +208,6 @@ jobs:
           )
           ($iss -join "`n") | Set-Content -Path "installer.iss" -Encoding UTF8
 
-      # ============================================================
-      # 16) Create sign helper
-      # ============================================================
       - name: Create sign helper
         shell: pwsh
         env:
@@ -268,9 +223,6 @@ jobs:
           )
           ($lines -join "`r`n") | Set-Content -Path "sign-helper.bat" -Encoding ASCII
 
-      # ============================================================
-      # 17) Compile Inno Setup installer
-      # ============================================================
       - name: Compile Inno Setup installer
         shell: pwsh
         run: |
@@ -280,9 +232,6 @@ jobs:
           & $iscc "/Smysigntool=$bat `$f" "installer.iss"
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      # ============================================================
-      # 18) Sign final Inno Setup installer
-      # ============================================================
       - name: Sign final Inno Setup installer
         shell: pwsh
         env:
@@ -302,9 +251,6 @@ jobs:
             "$($installer.FullName)"
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      # ============================================================
-      # 19) Generate NSIS script
-      # ============================================================
       - name: Generate NSIS script
         shell: pwsh
         run: |
@@ -366,9 +312,6 @@ jobs:
           )
           ($nsi -join "`n") | Set-Content -Path "installer.nsi" -Encoding UTF8
 
-      # ============================================================
-      # 20) Compile NSIS installer
-      # ============================================================
       - name: Compile NSIS installer
         shell: pwsh
         run: |
@@ -378,11 +321,7 @@ jobs:
           if (-not (Test-Path "release-out\installer.exe")) {
             Write-Error "NSIS installer not created"; exit 1
           }
-          Write-Host "NSIS installer created: release-out\installer.exe"
 
-      # ============================================================
-      # 21) Sign NSIS installer
-      # ============================================================
       - name: Sign NSIS installer
         shell: pwsh
         env:
@@ -401,26 +340,16 @@ jobs:
             /d "$env:APP_DISPLAY_NAME NSIS Installer" `
             "$installer"
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          $sig = Get-AuthenticodeSignature $installer
-          Write-Host "NSIS installer signed by: $($sig.SignerCertificate.GetNameInfo('SimpleName', $false))"
 
-      # ============================================================
-      # 22) Collect release files
-      # ============================================================
       - name: Collect release files
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
-          # Inno Setup installer
           Get-ChildItem "build\installer" -Filter "*.exe" | Copy-Item -Destination "release-out\" -Force
-          # Portable
           $portableDir = "release-out\Portable"
           New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
           Copy-Item -Path "build\windows\x64\runner\Release\*" -Destination $portableDir -Recurse -Force
 
-      # ============================================================
-      # 23) Upload Portable
-      # ============================================================
       - name: Upload portable
         uses: actions/upload-artifact@v4
         with:
@@ -429,9 +358,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # ============================================================
-      # 24) Upload Inno Setup installer
-      # ============================================================
       - name: Upload Inno Setup installer
         uses: actions/upload-artifact@v4
         with:
@@ -440,9 +366,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # ============================================================
-      # 25) Upload NSIS installer
-      # ============================================================
       - name: Upload NSIS installer
         uses: actions/upload-artifact@v4
         with:
@@ -451,9 +374,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # ============================================================
-      # 26) Upload logs on failure
-      # ============================================================
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -466,9 +386,6 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-      # ============================================================
-      # 27) Create GitHub Release (on tag)
-      # ============================================================
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v1
@@ -479,9 +396,6 @@ jobs:
           generate_release_notes: true
           draft: false
 
-      # ============================================================
-      # 28) Cleanup certificate
-      # ============================================================
       - name: Cleanup certificate
         if: always()
         shell: pwsh
