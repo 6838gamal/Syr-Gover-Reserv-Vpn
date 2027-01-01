@@ -25,6 +25,7 @@ class VpnBridgeDesktop implements VpnBridge {
   String? _confPath;
   String? _tunnelName;
   VpnConfig? _lastConfig;
+  VpnConfig? _selectedConfig; // ✅ جديد
   int _reconnectAttempts = 0;
   bool _initialized = false;
   bool _disposed = false;
@@ -431,7 +432,6 @@ class VpnBridgeDesktop implements VpnBridge {
     }
   }
 
-  /// ✅ رسالة خطأ واضحة — بدون sc query / sc queryex / services.msc
   Future<String> _diagnoseWindows(String name) async {
     final exe = await _findWireGuardWindows();
     if (exe == null) {
@@ -742,7 +742,12 @@ class VpnBridgeDesktop implements VpnBridge {
 
   @override
   Future<void> connectLastConfig() async {
-    final cfg = await configFromLastSaved();
+    // ✅ جرّب selected أولًا (لا يُمسح عند disconnect)
+    VpnConfig? cfg;
+    try {
+      cfg = await getSelectedConfig();
+    } catch (_) {}
+    cfg ??= await configFromLastSaved();
     await connect(cfg);
   }
 
@@ -899,7 +904,7 @@ class VpnBridgeDesktop implements VpnBridge {
   Future<bool> openAppSettings() async => false;
 
   // ------------------------------------------------------------------
-  // ✅ getLastConfig — يقرأ من الذاكرة ثم من القرص
+  // getLastConfig — يقرأ من الذاكرة ثم من القرص
   // ------------------------------------------------------------------
   @override
   Future<Map<String, dynamic>?> getLastConfig() async {
@@ -964,6 +969,54 @@ class VpnBridgeDesktop implements VpnBridge {
   }
 
   // ==================================================================
+  // ✅ جديد — selected config (لا يُمسح عند disconnect)
+  // ==================================================================
+
+  @override
+  Future<void> saveSelectedConfig(VpnConfig config) async {
+    _selectedConfig = config;
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final metaFile = File(p.join(dir.path, 'selected_config.json'));
+      await metaFile.writeAsString(jsonEncode(config.toJson()));
+      stderr.writeln('[VpnBridgeDesktop] saveSelectedConfig: ${config.name}');
+    } catch (e) {
+      stderr.writeln('[VpnBridgeDesktop] saveSelectedConfig failed: $e');
+    }
+  }
+
+  @override
+  Future<VpnConfig?> getSelectedConfig() async {
+    if (_selectedConfig != null) return _selectedConfig;
+
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final metaFile = File(p.join(dir.path, 'selected_config.json'));
+      if (!await metaFile.exists()) return null;
+      final json = await metaFile.readAsString();
+      final map = jsonDecode(json) as Map<String, dynamic>;
+      _selectedConfig = VpnConfig.fromMap(map);
+      return _selectedConfig;
+    } catch (e) {
+      stderr.writeln('[VpnBridgeDesktop] getSelectedConfig failed: $e');
+      return null;
+    }
+  }
+
+  @override
+  Future<void> clearSelectedConfig() async {
+    _selectedConfig = null;
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final metaFile = File(p.join(dir.path, 'selected_config.json'));
+      if (await metaFile.exists()) await metaFile.delete();
+      stderr.writeln('[VpnBridgeDesktop] clearSelectedConfig: done');
+    } catch (e) {
+      stderr.writeln('[VpnBridgeDesktop] clearSelectedConfig failed: $e');
+    }
+  }
+
+  // ==================================================================
   // دوال مساعدة
   // ==================================================================
 
@@ -1013,6 +1066,7 @@ class VpnBridgeDesktop implements VpnBridge {
     _initialized = false;
     _state = const VpnState();
     _lastConfig = null;
+    _selectedConfig = null; // ✅ جديد
     _tunnelName = null;
     _confPath = null;
     _reconnectAttempts = 0;
