@@ -76,10 +76,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final list = await ctrl.store.loadAll().timeout(
             const Duration(seconds: 5),
           );
+
+      // ✅ اقرأ selectedConfig من الجسر
+      VpnConfig? selectedFromBridge;
+      try {
+        selectedFromBridge = await ctrl.bridge.getSelectedConfig();
+      } catch (_) {}
+
       if (!mounted) return;
       setState(() {
         _configs = list;
-        if (_selected != null) {
+        if (selectedFromBridge != null) {
+          final idx = list.indexWhere((c) => c.name == selectedFromBridge!.name);
+          _selected =
+              idx >= 0 ? list[idx] : (list.isNotEmpty ? list.first : null);
+        } else if (_selected != null) {
           final idx = list.indexWhere((c) => c.name == _selected!.name);
           _selected =
               idx >= 0 ? list[idx] : (list.isNotEmpty ? list.first : null);
@@ -263,7 +274,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       items: _configs
           .map((c) => DropdownMenuItem(value: c, child: Text(c.name)))
           .toList(),
-      onChanged: enabled ? (c) => setState(() => _selected = c) : null,
+      onChanged: enabled
+          ? (c) async {
+              setState(() => _selected = c);
+              if (c != null) {
+                try {
+                  await context
+                      .read<VpnController>()
+                      .bridge
+                      .saveSelectedConfig(c);
+                } catch (_) {}
+              }
+            }
+          : null,
     );
   }
 
