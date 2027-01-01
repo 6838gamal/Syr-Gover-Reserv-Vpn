@@ -5,10 +5,10 @@ class VpnConfig {
   final String dns;
   final int mtu;
   final String peerPublicKey;
-  final String endpoint;        // host:port (يُفضّل DNS name)
+  final String endpoint;
   final String allowedIps;
   final int persistentKeepalive;
-  final String? path;           // مسار الملف (Desktop فقط)
+  final String? path;
 
   VpnConfig({
     required this.name,
@@ -23,11 +23,6 @@ class VpnConfig {
     this.path,
   });
 
-  // ------------------------------------------------------------------
-  // من ملف .conf
-  // ------------------------------------------------------------------
-
-  /// يحلل ملف .conf بصيغة wg-quick
   factory VpnConfig.fromConf(String content, {String name = 'imported'}) {
     String? privateKey, address, dns, peerPublic, endpoint, allowedIps;
     int mtu = 1280, keepalive = 25;
@@ -51,11 +46,9 @@ class VpnConfig {
             privateKey = v;
             break;
           case 'address':
-            // ✅ احتفظ بالقائمة كاملة (IPv4 + IPv6)
             address = v;
             break;
           case 'dns':
-            // ✅ احتفظ بالقائمة كاملة
             dns = v;
             break;
           case 'mtu':
@@ -96,14 +89,6 @@ class VpnConfig {
     );
   }
 
-  // ------------------------------------------------------------------
-  // JSON (flutter_secure_storage + الملف على القرص)
-  // ------------------------------------------------------------------
-
-  /// ⚠️ للتخزين المحلي فقط — لا تستخدم للإرسال إلى Kotlin.
-  /// استخدم [toMap] لذلك.
-  ///
-  /// المفاتيح هنا تطابق [fromJson] / [fromMap].
   Map<String, dynamic> toJson() => {
         'name': name,
         'privateKey': privateKey,
@@ -117,8 +102,9 @@ class VpnConfig {
         if (path != null) 'path': path,
       };
 
+  /// ✅ يقبل `name` أو `configName` (لأن toMap يُنتج configName)
   factory VpnConfig.fromJson(Map<String, dynamic> j) => VpnConfig(
-        name: j['name'] as String,
+        name: (j['name'] ?? j['configName']) as String,
         privateKey: j['privateKey'] as String,
         address: j['address'] as String,
         dns: j['dns'] as String,
@@ -130,7 +116,6 @@ class VpnConfig {
         path: j['path'] as String?,
       );
 
-  /// ✅ alias مطلوب بواسطة VpnBridgeDesktop.init()
   factory VpnConfig.fromMap(Map<String, dynamic> map) =>
       VpnConfig.fromJson(map);
 
@@ -142,17 +127,6 @@ class VpnConfig {
     return null;
   }
 
-  // ------------------------------------------------------------------
-  // toMap (لإرسالها عبر MethodChannel إلى Kotlin)
-  // ------------------------------------------------------------------
-
-  /// ⚠️ للإرسال عبر MethodChannel فقط — لا تستخدم للتخزين.
-  /// استخدم [toJson] لذلك.
-  ///
-  /// المفاتيح هنا **يجب** أن تطابق ما يتوقعه `MyVpnService.buildConfig`.
-  ///
-  /// ⚠️ لا تحذف '=' من المفاتيح — مفاتيح WireGuard هي Base64
-  /// وقد تنتهي بـ '=' (padding). حذفها يجعلها غير صالحة.
   Map<String, dynamic> toMap() => {
         'configName': name,
         'privateKey': privateKey.trim(),
@@ -165,7 +139,6 @@ class VpnConfig {
         'persistentKeepalive': persistentKeepalive,
       };
 
-  /// ينظف allowedIps: يفصل بـ ',' ويضيف مسافة بعد كل فاصلة
   static String _normalizeAllowedIps(String raw) {
     return raw
         .split(',')
@@ -174,11 +147,6 @@ class VpnConfig {
         .join(', ');
   }
 
-  // ------------------------------------------------------------------
-  // toConf (Desktop)
-  // ------------------------------------------------------------------
-
-  /// يحوّل إلى ملف .conf (يستخدمه desktop عند تشغيل wg-quick)
   String toConf() => '''
 [Interface]
 PrivateKey = $privateKey
