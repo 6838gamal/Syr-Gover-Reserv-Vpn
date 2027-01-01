@@ -21,14 +21,12 @@ class BootReceiver : BroadcastReceiver() {
         private const val TAG = "VPN_TAG"
         private const val AUTOSTART_CHANNEL_ID = "autostart_channel"
         private const val AUTOSTART_NOTIF_ID = 2001
-
-        // ✅ تأخير بعد الإقلاع لضمان استقرار النظام
         private const val BOOT_STARTUP_DELAY_MS = 5_000L
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         Log.i(TAG, "BootReceiver received: ${intent.action}")
-        VpnLogger.log(TAG, "BootReceiver received: action=${intent.action}")   // ✅ NEW
+        VpnLogger.log(TAG, "BootReceiver received: action=${intent.action}")
 
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED,
@@ -39,13 +37,12 @@ class BootReceiver : BroadcastReceiver() {
 
             else -> {
                 Log.d(TAG, "BootReceiver: ignored action ${intent.action}")
-                VpnLogger.log(TAG, "BootReceiver: ignored action ${intent.action}")   // ✅ NEW
+                VpnLogger.log(TAG, "BootReceiver: ignored action ${intent.action}")
             }
         }
     }
 
     private fun handleAutostart(context: Context, intent: Intent) {
-        // ✅ goAsync لتفادي ANR إذا أضفنا تأخيراً
         val pendingResult = goAsync()
         val appContext = context.applicationContext
 
@@ -54,7 +51,7 @@ class BootReceiver : BroadcastReceiver() {
                 doHandleAutostart(appContext, intent)
             } catch (e: Throwable) {
                 Log.e(TAG, "handleAutostart crashed", e)
-                VpnLogger.error(TAG, "BootReceiver/outer crashed", e)   // ✅ NEW
+                VpnLogger.error(TAG, "BootReceiver/outer crashed", e)
                 NotificationErrorLogger.log(appContext, "BootReceiver/outer", e)
             } finally {
                 try { pendingResult.finish() } catch (_: Throwable) {}
@@ -63,81 +60,75 @@ class BootReceiver : BroadcastReceiver() {
     }
 
     private fun doHandleAutostart(context: Context, intent: Intent) {
-        VpnLogger.log(TAG, "BootReceiver: doHandleAutostart started for action=${intent.action}")   // ✅ NEW
+        VpnLogger.log(TAG, "BootReceiver: doHandleAutostart started for action=${intent.action}")
 
-        // 0) تأخير بعد BOOT_COMPLETED (وليس بعد MY_PACKAGE_REPLACED)
         if (intent.action == Intent.ACTION_BOOT_COMPLETED ||
             intent.action == "android.intent.action.LOCKED_BOOT_COMPLETED" ||
             intent.action == "android.intent.action.QUICKBOOT_POWERON" ||
             intent.action == "com.htc.intent.action.QUICKBOOT_POWERON") {
             Log.d(TAG, "BootReceiver: delaying ${BOOT_STARTUP_DELAY_MS}ms for system stability")
-            VpnLogger.log(TAG, "BootReceiver: delaying ${BOOT_STARTUP_DELAY_MS}ms for system stability")   // ✅ NEW
+            VpnLogger.log(TAG, "BootReceiver: delaying ${BOOT_STARTUP_DELAY_MS}ms for system stability")
             try { Thread.sleep(BOOT_STARTUP_DELAY_MS) } catch (_: InterruptedException) {}
         }
 
-        // 1) VPN نشط بالفعل؟
         val currentState = try {
             VpnStateBus.snapshot()["state"] as? String
         } catch (e: Throwable) {
             Log.w(TAG, "VpnStateBus.snapshot failed: ${e.message}")
-            VpnLogger.error(TAG, "BootReceiver: VpnStateBus.snapshot failed", e)   // ✅ NEW
+            VpnLogger.error(TAG, "BootReceiver: VpnStateBus.snapshot failed", e)
             null
         }
         if (currentState == "connected" || currentState == "connecting") {
             Log.i(TAG, "VPN state=$currentState — لا حاجة لإعادة التشغيل")
-            VpnLogger.log(TAG, "BootReceiver: skip — VPN state=$currentState (already active)")   // ✅ NEW
+            VpnLogger.log(TAG, "BootReceiver: skip — VPN state=$currentState (already active)")
             return
         }
 
-        // 2) Always-On VPN فعلي؟
         if (isVpnActive(context)) {
             Log.i(TAG, "VPN نشط على مستوى النظام (Always-On) — لا حاجة")
-            VpnLogger.log(TAG, "BootReceiver: skip — system-level VPN active (Always-On)")   // ✅ NEW
+            VpnLogger.log(TAG, "BootReceiver: skip — system-level VPN active (Always-On)")
             return
         }
 
-        // 3) Auto-start مفعّل؟
         val cpEnabled = try {
             ConfigPersistence.isAutostartEnabled(context)
         } catch (e: Throwable) {
             Log.w(TAG, "ConfigPersistence.isAutostartEnabled failed", e)
-            VpnLogger.error(TAG, "BootReceiver: ConfigPersistence.isAutostartEnabled failed", e)   // ✅ NEW
+            VpnLogger.error(TAG, "BootReceiver: ConfigPersistence.isAutostartEnabled failed", e)
             false
         }
         val appEnabled = (context.applicationContext as? MyVpnApp)?.isAutoStartEnabled() ?: true
 
         if (!cpEnabled && !appEnabled) {
             Log.i(TAG, "Auto-start معطّل (cp=$cpEnabled, app=$appEnabled)")
-            VpnLogger.log(TAG, "BootReceiver: skip — auto_start disabled (cp=$cpEnabled app=$appEnabled)")   // ✅ NEW
+            VpnLogger.log(TAG, "BootReceiver: skip — auto_start disabled (cp=$cpEnabled app=$appEnabled)")
             return
         }
         Log.d(TAG, "Auto-start enabled (cp=$cpEnabled, app=$appEnabled)")
-        VpnLogger.log(TAG, "BootReceiver: auto_start enabled (cp=$cpEnabled app=$appEnabled)")   // ✅ NEW
+        VpnLogger.log(TAG, "BootReceiver: auto_start enabled (cp=$cpEnabled app=$appEnabled)")
 
-        // 4) إعدادات محفوظة؟
+        // ✅ اقرأ lastConfig ثم selectedConfig احتياطيًا
         val config = try {
             ConfigPersistence.loadLastConfig(context)
+                ?: ConfigPersistence.loadSelectedConfig(context)
         } catch (e: Throwable) {
-            Log.w(TAG, "loadLastConfig failed", e)
-            VpnLogger.error(TAG, "BootReceiver: loadLastConfig failed", e)   // ✅ NEW
+            Log.w(TAG, "loadConfig failed", e)
+            VpnLogger.error(TAG, "BootReceiver: loadConfig failed", e)
             null
         }
         if (config == null) {
-            Log.w(TAG, "لا توجد إعدادات محفوظة")
-            VpnLogger.log(TAG, "BootReceiver: skip — no saved config")   // ✅ NEW
-            NotificationErrorLogger.log(
-                context, "BootReceiver/noConfig", null, "last config is null"
-            )
+            Log.w(TAG, "لا توجد إعدادات محفوظة/محددة")
+            VpnLogger.log(TAG, "BootReceiver: skip — no saved/selected config")
+            NotificationErrorLogger.log(context, "BootReceiver/noConfig", null, "no config")
             return
         }
-        Log.i(TAG, "loaded last config keys=${config.keys}")
-        VpnLogger.log(TAG, "BootReceiver: loaded config keys=${config.keys}")   // ✅ NEW
+        Log.i(TAG, "loaded config keys=${config.keys}")
+        VpnLogger.log(TAG, "BootReceiver: loaded config keys=${config.keys}")
 
-        // 5) صلاحية VPN؟
         val prepareIntent = VpnService.prepare(context)
         if (prepareIntent != null) {
             Log.w(TAG, "صلاحية VPN غير ممنوحة — لن يبدأ auto-start")
-            VpnLogger.log(TAG, "BootReceiver: skip — VPN permission not granted")   // ✅ NEW
+            VpnLogger.log(TAG, "BootReceiver: skip — VPN permission not granted")
             NotificationErrorLogger.log(
                 context, "BootReceiver/noVpnPermission", null,
                 "prepare() returned non-null on boot"
@@ -146,18 +137,17 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
 
-        // 6) شغّل الخدمة
         Log.i(TAG, "بدء VPN تلقائياً")
-        VpnLogger.log(TAG, "BootReceiver: starting VPN service (auto-start)")   // ✅ NEW
+        VpnLogger.log(TAG, "BootReceiver: starting VPN service (auto-start)")
         try {
             MyVpnService.start(context, config)
             Log.i(TAG, "MyVpnService.start dispatched OK")
-            VpnLogger.log(TAG, "BootReceiver: MyVpnService.start dispatched OK")   // ✅ NEW
-            VpnLogger.state("IDLE", "START_REQUESTED", "BootReceiver/autostart")   // ✅ NEW
+            VpnLogger.log(TAG, "BootReceiver: MyVpnService.start dispatched OK")
+            VpnLogger.state("IDLE", "START_REQUESTED", "BootReceiver/autostart")
             (context.applicationContext as? MyVpnApp)?.recordStartAttempt()
         } catch (e: android.app.ForegroundServiceStartNotAllowedException) {
             Log.e(TAG, "ForegroundServiceStartNotAllowedException", e)
-            VpnLogger.error(TAG, "BootReceiver: FGS start not allowed on Android 12+", e)   // ✅ NEW
+            VpnLogger.error(TAG, "BootReceiver: FGS start not allowed on Android 12+", e)
             NotificationErrorLogger.log(
                 context, "BootReceiver/FGSNotAllowed", e,
                 "Android 12+ restricts FGS start from BOOT_COMPLETED. " +
@@ -166,23 +156,21 @@ class BootReceiver : BroadcastReceiver() {
             showAutostartBlockedNotification(context)
         } catch (e: Throwable) {
             Log.e(TAG, "autostart failed", e)
-            VpnLogger.error(TAG, "BootReceiver: autostart failed", e)   // ✅ NEW
+            VpnLogger.error(TAG, "BootReceiver: autostart failed", e)
             NotificationErrorLogger.log(context, "BootReceiver/start", e)
 
-            // ✅ شبكة أمان: جدولة إعادة تشغيل عبر Alarm + JobScheduler
             try {
                 ServiceRestartReceiver.scheduleAlarm(context, 2)
-                ServiceRestartReceiver.scheduleJob(context, 120_000L)   // ✅ NEW
+                ServiceRestartReceiver.scheduleJob(context, 120_000L)
                 Log.i(TAG, "BootReceiver: scheduled restart fallback in 2min")
-                VpnLogger.log(TAG, "BootReceiver: scheduled restart fallback in 2min")   // ✅ NEW
+                VpnLogger.log(TAG, "BootReceiver: scheduled restart fallback in 2min")
             } catch (se: Throwable) {
                 Log.w(TAG, "BootReceiver: scheduleAlarm failed", se)
-                VpnLogger.error(TAG, "BootReceiver: scheduleAlarm failed", se)   // ✅ NEW
+                VpnLogger.error(TAG, "BootReceiver: scheduleAlarm failed", se)
             }
         }
     }
 
-    /// ✅ فحص Always-On VPN الحقيقي
     private fun isVpnActive(context: Context): Boolean {
         return try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -192,14 +180,10 @@ class BootReceiver : BroadcastReceiver() {
                 ) == true
             }
         } catch (e: Throwable) {
-            VpnLogger.error(TAG, "BootReceiver: isVpnActive check failed", e)   // ✅ NEW
+            VpnLogger.error(TAG, "BootReceiver: isVpnActive check failed", e)
             false
         }
     }
-
-    // ------------------------------------------------------------------
-    // إشعارات
-    // ------------------------------------------------------------------
 
     private fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -245,7 +229,7 @@ class BootReceiver : BroadcastReceiver() {
     private fun showAutostartNeedsPermissionNotification(context: Context) {
         if (!canPostNotifications(context)) {
             Log.w(TAG, "cannot post notification — POST_NOTIFICATIONS denied")
-            VpnLogger.log(TAG, "BootReceiver: cannot post notif — POST_NOTIFICATIONS denied")   // ✅ NEW
+            VpnLogger.log(TAG, "BootReceiver: cannot post notif — POST_NOTIFICATIONS denied")
             return
         }
         ensureChannel(context)
@@ -259,9 +243,9 @@ class BootReceiver : BroadcastReceiver() {
                     "افتح التطبيق لمنح صلاحية VPN ليعمل تلقائياً."
                 )
             )
-            VpnLogger.log(TAG, "BootReceiver: showed 'VPN permission needed' notification")   // ✅ NEW
+            VpnLogger.log(TAG, "BootReceiver: showed 'VPN permission needed' notification")
         } catch (e: Throwable) {
-            VpnLogger.error(TAG, "BootReceiver: showNotifPermission failed", e)   // ✅ NEW
+            VpnLogger.error(TAG, "BootReceiver: showNotifPermission failed", e)
             NotificationErrorLogger.log(context, "BootReceiver/showNotifPermission", e)
         }
     }
@@ -269,7 +253,7 @@ class BootReceiver : BroadcastReceiver() {
     private fun showAutostartBlockedNotification(context: Context) {
         if (!canPostNotifications(context)) {
             Log.w(TAG, "cannot post notification — POST_NOTIFICATIONS denied")
-            VpnLogger.log(TAG, "BootReceiver: cannot post notif — POST_NOTIFICATIONS denied")   // ✅ NEW
+            VpnLogger.log(TAG, "BootReceiver: cannot post notif — POST_NOTIFICATIONS denied")
             return
         }
         ensureChannel(context)
@@ -283,9 +267,9 @@ class BootReceiver : BroadcastReceiver() {
                     "فعّل \"Always-On VPN\" من إعدادات النظام، أو افتح التطبيق واتصل يدوياً."
                 )
             )
-            VpnLogger.log(TAG, "BootReceiver: showed 'VPN blocked' notification")   // ✅ NEW
+            VpnLogger.log(TAG, "BootReceiver: showed 'VPN blocked' notification")
         } catch (e: Throwable) {
-            VpnLogger.error(TAG, "BootReceiver: showNotifBlocked failed", e)   // ✅ NEW
+            VpnLogger.error(TAG, "BootReceiver: showNotifBlocked failed", e)
             NotificationErrorLogger.log(context, "BootReceiver/showNotifBlocked", e)
         }
     }
