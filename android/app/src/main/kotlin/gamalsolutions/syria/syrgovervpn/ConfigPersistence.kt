@@ -14,14 +14,11 @@ object ConfigPersistence {
     private const val PREFS_PLAIN = "vpn_prefs_plain"
     private const val PREFS_ENCRYPTED_FALLBACK = "${PREFS_ENCRYPTED}_plain"
     private const val KEY_LAST = "last_config"
-
-    // ✅ لم نعد نحتفظ بمفتاح autostart هنا — المصدر الوحيد هو MyVpnApp.
+    private const val KEY_SELECTED = "selected_config"   // ✅ جديد
 
     @Volatile private var cachedEncrypted: SharedPreferences? = null
     @Volatile private var cachedPlain: SharedPreferences? = null
-
-    // ✅ تثبيت وضع التخزين عند أول استدعاء لمنع التضارب
-    @Volatile private var prefsMode: String? = null  // "encrypted" أو "plain"
+    @Volatile private var prefsMode: String? = null
 
     private fun encryptedPrefs(ctx: Context): SharedPreferences {
         cachedEncrypted?.let { return it }
@@ -42,7 +39,6 @@ object ConfigPersistence {
         }
     }
 
-    /// prefs عادية — تعمل دائماً، حتى قبل فتح القفل
     private fun plainPrefs(ctx: Context): SharedPreferences {
         cachedPlain?.let { return it }
         synchronized(this) {
@@ -53,9 +49,6 @@ object ConfigPersistence {
         }
     }
 
-    /**
-     * ✅ تم الإصلاح: نثبت الوضع عند أول استدعاء حتى لا نكتب في مكان ونقرأ من آخر.
-     */
     private fun safeEncryptedPrefs(ctx: Context): SharedPreferences {
         when (prefsMode) {
             "encrypted" -> {
@@ -69,8 +62,6 @@ object ConfigPersistence {
                 return ctx.getSharedPreferences(PREFS_ENCRYPTED_FALLBACK, Context.MODE_PRIVATE)
             }
         }
-
-        // أول استدعاء — جرّب التشفير
         return try {
             val p = encryptedPrefs(ctx)
             prefsMode = "encrypted"
@@ -88,106 +79,116 @@ object ConfigPersistence {
         }
     }
 
-    // ------------------------------------------------------------------
-    // حفظ / تحميل آخر إعداد (يبقى مشفراً)
-    // ------------------------------------------------------------------
-
-    fun saveLastConfig(ctx: Context, args: Map<String, Any>) {
-        try {
-            val json = JSONObject()
-            args.forEach { (k, v) ->
-                when (v) {
-                    is Int -> json.put(k, v)
-                    is Long -> json.put(k, v)
-                    is Boolean -> json.put(k, v)
-                    is Double -> json.put(k, v)
-                    is Float -> json.put(k, v.toDouble())
-                    is String -> json.put(k, v)
-                    else -> json.put(k, v.toString())
-                }
+    private fun mapToJson(args: Map<String, Any>): String {
+        val json = JSONObject()
+        args.forEach { (k, v) ->
+            when (v) {
+                is Int -> json.put(k, v)
+                is Long -> json.put(k, v)
+                is Boolean -> json.put(k, v)
+                is Double -> json.put(k, v)
+                is Float -> json.put(k, v.toDouble())
+                is String -> json.put(k, v)
+                else -> json.put(k, v.toString())
             }
-            safeEncryptedPrefs(ctx).edit().putString(KEY_LAST, json.toString()).apply()
-            Log.d(TAG, "saveLastConfig (encrypted): keys=${args.keys}")
+        }
+        return json.toString()
+    }
+
+    private fun jsonToMap(raw: String): Map<String, Any> {
+        val json = JSONObject(raw)
+        val map = mutableMapOf<String, Any>()
+        json.keys().forEach { k ->
+            when (val v = json.get(k)) {
+                is Int -> map[k] = v
+                is Long -> map[k] = v
+                is Boolean -> map[k] = v
+                is Double ->
+                    if (v == v.toLong().toDouble() &&
+                        v >= Int.MIN_VALUE.toDouble() &&
+                        v <= Int.MAX_VALUE.toDouble())
+                        map[k] = v.toInt()
+                    else map[k] = v
+                is String -> map[k] = v
+                else -> map[k] = v.toString()
+            }
+        }
+        return map
+    }
+
+    private fun saveKey(ctx: Context, key: String, args: Map<String, Any>) {
+        try {
+            safeEncryptedPrefs(ctx).edit().putString(key, mapToJson(args)).apply()
+            Log.d(TAG, "saveKey($key): keys=${args.keys}")
         } catch (e: Exception) {
-            Log.e(TAG, "saveLastConfig failed", e)
-            NotificationErrorLogger.log(ctx, "ConfigPersistence/saveLastConfig", e)
+            Log.e(TAG, "saveKey($key) failed", e)
+            NotificationErrorLogger.log(ctx, "ConfigPersistence/saveKey/$key", e)
         }
     }
 
-    /**
-     * ✅ تم الإصلاح: نقرأ من المشفر أولاً، ثم من fallback إذا لزم.
-     *    هذا يضمن ألا نفقد الإعدادات إذا تغيّر وضع التخزين بين الجلسات.
-     */
-    fun loadLastConfig(ctx: Context): Map<String, Any>? {
-        // جرّب المشفر أولاً (أو الوضع المثبت)
+    private fun loadKey(ctx: Context, key: String): Map<String, Any>? {
         var raw: String? = null
         try {
-            raw = safeEncryptedPrefs(ctx).getString(KEY_LAST, null)
+            raw = safeEncryptedPrefs(ctx).getString(key, null)
         } catch (e: Throwable) {
-            Log.w(TAG, "loadLastConfig: primary read failed", e)
+            Log.w(TAG, "loadKey($key): primary read failed", e)
         }
-
-        // إذا لم يوجد، جرّب fallback
         if (raw == null) {
             try {
                 raw = ctx.getSharedPreferences(PREFS_ENCRYPTED_FALLBACK, Context.MODE_PRIVATE)
-                    .getString(KEY_LAST, null)
+                    .getString(key, null)
             } catch (e: Throwable) {
-                Log.w(TAG, "loadLastConfig: fallback read failed", e)
+                Log.w(TAG, "loadKey($key): fallback read failed", e)
             }
         }
-
         if (raw == null) return null
-
         return try {
-            val json = JSONObject(raw)
-            val map = mutableMapOf<String, Any>()
-            json.keys().forEach { k ->
-                when (val v = json.get(k)) {
-                    is Int -> map[k] = v
-                    is Long -> map[k] = v
-                    is Boolean -> map[k] = v
-                    is Double ->
-                        if (v == v.toLong().toDouble() &&
-                            v >= Int.MIN_VALUE.toDouble() &&
-                            v <= Int.MAX_VALUE.toDouble())
-                            map[k] = v.toInt()
-                        else map[k] = v
-                    is String -> map[k] = v
-                    else -> map[k] = v.toString()
-                }
-            }
-            Log.d(TAG, "loadLastConfig: keys=${map.keys}")
-            map
+            val m = jsonToMap(raw)
+            Log.d(TAG, "loadKey($key): keys=${m.keys}")
+            m
         } catch (e: Exception) {
-            Log.e(TAG, "loadLastConfig failed", e)
-            NotificationErrorLogger.log(ctx, "ConfigPersistence/loadLastConfig", e)
+            Log.e(TAG, "loadKey($key) failed", e)
+            NotificationErrorLogger.log(ctx, "ConfigPersistence/loadKey/$key", e)
             null
         }
     }
 
-    fun clearLastConfig(ctx: Context) {
+    private fun clearKey(ctx: Context, key: String) {
         try {
-            safeEncryptedPrefs(ctx).edit().remove(KEY_LAST).apply()
-            // نظّف fallback أيضاً
+            safeEncryptedPrefs(ctx).edit().remove(key).apply()
             try {
                 ctx.getSharedPreferences(PREFS_ENCRYPTED_FALLBACK, Context.MODE_PRIVATE)
-                    .edit().remove(KEY_LAST).apply()
+                    .edit().remove(key).apply()
             } catch (_: Throwable) {}
-            Log.d(TAG, "clearLastConfig done")
+            Log.d(TAG, "clearKey($key) done")
         } catch (e: Exception) {
-            Log.e(TAG, "clearLastConfig failed", e)
-            NotificationErrorLogger.log(ctx, "ConfigPersistence/clearLastConfig", e)
+            Log.e(TAG, "clearKey($key) failed", e)
+            NotificationErrorLogger.log(ctx, "ConfigPersistence/clearKey/$key", e)
         }
     }
 
     // ------------------------------------------------------------------
-    // Auto-start — ✅ الآن مفوّض بالكامل إلى MyVpnApp (مصدر واحد)
+    // آخر إعداد (يُمسح عند disconnect)
+    // ------------------------------------------------------------------
+
+    fun saveLastConfig(ctx: Context, args: Map<String, Any>) = saveKey(ctx, KEY_LAST, args)
+    fun loadLastConfig(ctx: Context): Map<String, Any>? = loadKey(ctx, KEY_LAST)
+    fun clearLastConfig(ctx: Context) = clearKey(ctx, KEY_LAST)
+
+    // ------------------------------------------------------------------
+    // ✅ جديد: الإعداد المحدد حاليًا — لا يُمسح عند disconnect
+    // ------------------------------------------------------------------
+
+    fun saveSelectedConfig(ctx: Context, args: Map<String, Any>) = saveKey(ctx, KEY_SELECTED, args)
+    fun loadSelectedConfig(ctx: Context): Map<String, Any>? = loadKey(ctx, KEY_SELECTED)
+    fun clearSelectedConfig(ctx: Context) = clearKey(ctx, KEY_SELECTED)
+
+    // ------------------------------------------------------------------
+    // Auto-start — مفوّض إلى MyVpnApp (مصدر واحد)
     // ------------------------------------------------------------------
 
     fun setAutostart(ctx: Context, enabled: Boolean) {
         try {
-            // اكتب في MyVpnApp فقط — هو مصدر الحقيقة
             (ctx.applicationContext as? MyVpnApp)?.setAutoStart(enabled)
             Log.d(TAG, "setAutostart: $enabled (via MyVpnApp)")
         } catch (e: Exception) {
