@@ -169,6 +169,21 @@ class MainActivity : FlutterActivity() {
                         "getLastConfig" -> {
                             result.success(ConfigPersistence.loadLastConfig(this))
                         }
+
+                        // ✅ جديد: selected config (لا يُمسح عند disconnect)
+                        "saveSelectedConfig" -> {
+                            val args = call.arguments as? Map<String, Any> ?: emptyMap()
+                            ConfigPersistence.saveSelectedConfig(this, args)
+                            result.success(true)
+                        }
+                        "getSelectedConfig" -> {
+                            result.success(ConfigPersistence.loadSelectedConfig(this))
+                        }
+                        "clearSelectedConfig" -> {
+                            ConfigPersistence.clearSelectedConfig(this)
+                            result.success(true)
+                        }
+
                         "openAlwaysOnSettings" -> handleOpenAlwaysOn(result)
                         "openBatteryOptimizationSettings" ->
                             handleBatteryOptimization(result)
@@ -382,9 +397,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /**
-     * ✅ handleConnect — طلب الإعفاء + autostart + بدء الخدمة
-     */
     private fun handleConnect(call: MethodCall, result: MethodChannel.Result) {
         @Suppress("UNCHECKED_CAST")
         val args = call.arguments as? Map<String, Any>
@@ -423,7 +435,6 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // ✅ 1. إعفاء البطارية — إذا لم يكن ممنوحاً، اطلبه
         val batteryOk = isIgnoringBatteryOptimizations()
         if (!batteryOk) {
             Log.w(TAG, "handleConnect: battery optimization NOT ignored — requesting")
@@ -442,7 +453,6 @@ class MainActivity : FlutterActivity() {
             Log.d(TAG, "handleConnect: battery optimization already ignored ✅")
         }
 
-        // ✅ 2. Autostart (للأجهزة الصينية) — best-effort
         try {
             if (openAutoStartSettingsInternal()) {
                 Log.d(TAG, "handleConnect: autostart settings opened")
@@ -451,7 +461,6 @@ class MainActivity : FlutterActivity() {
             Log.w(TAG, "handleConnect: autostart settings failed", e)
         }
 
-        // ✅ 3. بدء الخدمة — بعد طلب الإعفاء (best-effort)
         try {
             MyVpnService.start(this, args)
             result.success(null)
@@ -525,9 +534,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /**
-     * ✅ handleBatteryOptimization — مع حفظ pendingBatteryResult للتحقق في onResume
-     */
     private fun handleBatteryOptimization(result: MethodChannel.Result) {
         try {
             if (isIgnoringBatteryOptimizations()) {
@@ -536,7 +542,6 @@ class MainActivity : FlutterActivity() {
                 return
             }
 
-            // ✅ حفظ result للتحقق في onResume
             pendingBatteryResult = result
 
             try {
@@ -586,9 +591,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /**
-     * ✅ طلب إعفاء البطارية مرة واحدة عند أول فتح
-     */
     private fun maybeAskBatteryOptimizationOnce() {
         try {
             if (isIgnoringBatteryOptimizations()) return
