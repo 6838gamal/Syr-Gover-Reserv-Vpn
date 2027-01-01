@@ -190,7 +190,6 @@ class VpnBridgeAndroid implements VpnBridge {
     _kickDebounce = null;
     if (_state.status == VpnStatus.disconnected) return;
     try {
-      // ✅ timeout لتفادي تعليق الخروج
       await _channel
           .invokeMethod('disconnect')
           .timeout(const Duration(seconds: 3));
@@ -204,20 +203,12 @@ class VpnBridgeAndroid implements VpnBridge {
     }
   }
 
-  // ✅ إعادة تشغيل النفق (public kick).
-  //
-  // يستدعي `_invokeKick()` الداخلية لكن:
-  // - يُلغي أي debounce معلق أولاً (لتفادي kick مزدوج).
-  // - يتحقق من أن الحالة connected (وإلا لا معنى).
-  // - يرمي VpnException عند الفشل (لتصل للواجهة).
   @override
   Future<void> kick() async {
-    // ألغِ أي debounce معلق — نحن نريد kick فوري
     _kickDebounce?.cancel();
     _kickDebounce = null;
 
     if (_state.status != VpnStatus.connected) {
-      // لا معنى لإعادة الاتصال إن لم نكن متصلين
       throw VpnException(
         'VPN غير متصل — لا يمكن إعادة التشغيل',
         code: 'NOT_CONNECTED',
@@ -235,10 +226,14 @@ class VpnBridgeAndroid implements VpnBridge {
     }
   }
 
-  // ✅ تنفيذ صريح — يضمن عدم الاعتماد على التنفيذ الافتراضي في الواجهة
   @override
   Future<void> connectLastConfig() async {
-    final cfg = await configFromLastSaved();
+    // ✅ جرّب selected أولًا (لا يُمسح عند disconnect)
+    VpnConfig? cfg;
+    try {
+      cfg = await getSelectedConfig();
+    } catch (_) {}
+    cfg ??= await configFromLastSaved();
     await connect(cfg);
   }
 
@@ -337,7 +332,6 @@ class VpnBridgeAndroid implements VpnBridge {
     }
   }
 
-  // ── Autostart / Always-on ─────────────────────────────────────
   @override
   Future<bool> getAutostart() async {
     try {
@@ -376,7 +370,6 @@ class VpnBridgeAndroid implements VpnBridge {
     }
   }
 
-  // ── إضافات ──────────────────────────────────────────────────
   @override
   Future<bool> isIgnoringBatteryOptimizations() async {
     try {
@@ -427,7 +420,6 @@ class VpnBridgeAndroid implements VpnBridge {
     }
   }
 
-  // ✅ جديد — مطلوب لتطبيق VpnBridge بالخيار (ب)
   @override
   Future<VpnConfig> configFromLastSaved() async {
     final map = await getLastConfig();
@@ -453,6 +445,42 @@ class VpnBridgeAndroid implements VpnBridge {
       await _channel.invokeMethod('clearLastConfig');
     } on PlatformException catch (e) {
       _emitError('clearLastConfig failed: ${e.code} ${e.message}');
+    }
+  }
+
+  // ── Selected config (لا يُمسح عند disconnect) ───────────────
+
+  @override
+  Future<void> saveSelectedConfig(VpnConfig config) async {
+    try {
+      await _channel.invokeMethod('saveSelectedConfig', config.toMap());
+    } on PlatformException catch (e) {
+      _emitError('saveSelectedConfig failed: ${e.code} ${e.message}');
+      throw VpnException(
+        e.message ?? 'saveSelectedConfig failed',
+        code: e.code,
+      );
+    }
+  }
+
+  @override
+  Future<VpnConfig?> getSelectedConfig() async {
+    try {
+      final v = await _channel.invokeMethod<Map>('getSelectedConfig');
+      if (v == null) return null;
+      return VpnConfig.fromMap(Map<String, dynamic>.from(v));
+    } on PlatformException catch (e) {
+      _emitError('getSelectedConfig failed: ${e.code} ${e.message}');
+      return null;
+    }
+  }
+
+  @override
+  Future<void> clearSelectedConfig() async {
+    try {
+      await _channel.invokeMethod('clearSelectedConfig');
+    } on PlatformException catch (e) {
+      _emitError('clearSelectedConfig failed: ${e.code} ${e.message}');
     }
   }
 
