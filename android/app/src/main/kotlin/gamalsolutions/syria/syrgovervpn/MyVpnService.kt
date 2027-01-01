@@ -20,9 +20,6 @@ import com.wireguard.config.Config
 import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicInteger
 
-// ==================================================================
-// NotificationErrorLogger
-// ==================================================================
 object NotificationErrorLogger {
     private const val TAG = "NOTIF_LOG"
     private const val FILE_NAME = "notification_errors.log"
@@ -62,9 +59,6 @@ object NotificationErrorLogger {
     }
 }
 
-// ==================================================================
-// MyVpnService
-// ==================================================================
 class MyVpnService : VpnService() {
 
     companion object {
@@ -81,11 +75,8 @@ class MyVpnService : VpnService() {
         const val ACTION_RESTART = ACTION_KICK
 
         private const val MAX_AUTO_RECONNECT = 3
-
         private const val KICK_MIN_INTERVAL_MS = 2_000L
-
         private const val WAKELOCK_TIMEOUT_MS = 10 * 60 * 1000L
-
         private const val SAFETY_NET_INTERVAL_MS = 5 * 60 * 1000L
 
         @Volatile
@@ -107,7 +98,6 @@ class MyVpnService : VpnService() {
         private val kickCounter = AtomicInteger(0)
         @Volatile private var lastKickCaller: String = "(none)"
         @Volatile private var lastKickAtMs: Long = 0L
-
         private val kickLock = Any()
 
         fun getKickStats(): Map<String, Any?> = mapOf(
@@ -497,11 +487,21 @@ class MyVpnService : VpnService() {
 
         val app = application as? MyVpnApp
         val hasSavedConfig = try {
-            ConfigPersistence.loadLastConfig(this) != null
+            ConfigPersistence.loadLastConfig(this) != null ||
+                ConfigPersistence.loadSelectedConfig(this) != null
         } catch (_: Throwable) { false }
-        val willRestart = app?.isAutoStartEnabled() == true && hasSavedConfig
 
-        VpnLogger.log(TAG, "onDestroy: willRestart=$willRestart hasSavedConfig=$hasSavedConfig isManualStop=$isManualStop isRevoked=$isRevoked")
+        // ✅ كان هناك نفق جارٍ → استمرارية جلسة (لا تشترط autostart)
+        val wasConnected = lastArgs != null || currentTunnelState == Tunnel.State.UP
+
+        val willRestart = hasSavedConfig && (wasConnected || app?.isAutoStartEnabled() == true)
+
+        VpnLogger.log(
+            TAG,
+            "onDestroy: willRestart=$willRestart hasSavedConfig=$hasSavedConfig " +
+                "wasConnected=$wasConnected autoStart=${app?.isAutoStartEnabled()} " +
+                "isManualStop=$isManualStop isRevoked=$isRevoked"
+        )
 
         when {
             isManualStop || isRevoked -> {
@@ -510,7 +510,7 @@ class MyVpnService : VpnService() {
                 stopForegroundCompat(removeNotification = true)
             }
             willRestart -> {
-                Log.d(TAG, "onDestroy: will restart — keeping notification DETACHED, no stopForeground")
+                Log.d(TAG, "onDestroy: will restart — keeping notification DETACHED")
                 VpnLogger.log(TAG, "onDestroy: will restart — keeping notification DETACHED")
 
                 try {
@@ -607,6 +607,7 @@ class MyVpnService : VpnService() {
 
         val savedConfig = try {
             ConfigPersistence.loadLastConfig(this)
+                ?: ConfigPersistence.loadSelectedConfig(this)   // ✅ احتياطي
         } catch (e: Throwable) {
             VpnLogger.error(TAG, "autoReconnect loadConfig failed", e)
             NotificationErrorLogger.log(this, "autoReconnect/loadConfig", e)
@@ -614,10 +615,12 @@ class MyVpnService : VpnService() {
         }
 
         if (savedConfig == null) {
-            Log.w(TAG, "autoReconnect: no saved config — keeping service alive")
-            VpnLogger.log(TAG, "autoReconnect: no saved config")
-            NotificationErrorLogger.log(this, "autoReconnect", null, "no saved config")
-            updateNotification("غير متصل — لا توجد إعدادات محفوظة")
+            Log.w(TAG, "autoReconnect: no saved/selected config")
+            VpnLogger.log(TAG, "autoReconnect: no saved/selected config")
+            NotificationErrorLogger.log(this, "autoReconnect", null, "no saved/selected config")
+            try { VpnStateBus.emit("need_config", "لا يوجد إعداد — افتح التطبيق") } catch (_: Throwable) {}
+            stopForegroundCompat(removeNotification = true)
+            stopSelf()
             return
         }
 
@@ -629,8 +632,8 @@ class MyVpnService : VpnService() {
             return
         }
 
-        Log.i(TAG, "autoReconnect: reconnecting with saved config")
-        VpnLogger.log(TAG, "autoReconnect: reconnecting with saved config")
+        Log.i(TAG, "autoReconnect: reconnecting with saved/selected config")
+        VpnLogger.log(TAG, "autoReconnect: reconnecting with saved/selected config")
         connect(savedConfig)
     }
 
@@ -639,6 +642,14 @@ class MyVpnService : VpnService() {
         intent.extras?.keySet()?.forEach { k ->
             intent.extras?.get(k)?.let { v -> args[k] = v }
         }
+
+        // ✅ حماية: إذا كنا متصلين بالفعل ولا args جديدة → لا تعيد الاتصال
+        if (args.isEmpty() && currentTunnelState == Tunnel.State.UP) {
+            Log.i(TAG, "handleConnectIntent: already UP, no args — skip reconnect")
+            VpnLogger.log(TAG, "handleConnectIntent: already UP — skip")
+            return
+        }
+
         if (args.isEmpty()) {
             Log.w(TAG, "connect intent with no args — attempting auto-reconnect")
             VpnLogger.log(TAG, "connect intent with no args — auto-reconnect")
@@ -913,9 +924,6 @@ class MyVpnService : VpnService() {
         }
     }
 
-    // ==================================================================
-    // ✅ buildNotification — معدّل لاستخدام أيقونة التطبيق
-    // ==================================================================
     private fun buildNotification(text: String): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
@@ -933,7 +941,6 @@ class MyVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // ✅ Large Icon — العلم السوري الملوّن كاملاً (يظهر في الإشعار المنسدل)
         val largeIcon = try {
             BitmapFactory.decodeResource(resources, R.drawable.ic_notification_large)
         } catch (_: Throwable) { null }
@@ -941,9 +948,9 @@ class MyVpnService : VpnService() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("SY VPN")
             .setContentText(text)
-            .setSmallIcon(R.drawable.ic_notification)        // ⭐ نجوم بيضاء — شريط الحالة
+            .setSmallIcon(R.drawable.ic_notification)
             .apply {
-                if (largeIcon != null) setLargeIcon(largeIcon)  // 🟢⚪⭐⭐⭐ العلم الملوّن — الإشعار المنسدل
+                if (largeIcon != null) setLargeIcon(largeIcon)
             }
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -1029,9 +1036,6 @@ class MyVpnService : VpnService() {
     }
 }
 
-// ------------------------------------------------------------------
-// WgTunnel
-// ------------------------------------------------------------------
 class WgTunnel(
     private val configName: String = "VPN Config"
 ) : Tunnel {
