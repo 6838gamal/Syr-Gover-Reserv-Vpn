@@ -137,7 +137,6 @@ class VpnController extends ChangeNotifier {
   // ===========================================================================
 
   void log(String message, {LogLevel level = LogLevel.info}) {
-    // ✅ لا تسجّل رسائل تقنية طويلة
     final lower = message.toLowerCase();
     if (lower.contains('sc query') ||
         lower.contains('sc queryex') ||
@@ -175,8 +174,11 @@ class VpnController extends ChangeNotifier {
 
   void _onStateChanged(VpnState s) {
     if (_lastLoggedStatus != s.status || s.errorMessage != null) {
-      log('الحالة: ${_statusLabel(s.status)}'
-          '${s.errorMessage != null ? " — ${s.errorMessage}" : ""}');
+      final sb = StringBuffer('الحالة: ${_statusLabel(s.status)}');
+      if (s.errorMessage != null) {
+        sb.write(' — ${s.errorMessage}');
+      }
+      log(sb.toString());
       _lastLoggedStatus = s.status;
     }
 
@@ -207,7 +209,6 @@ class VpnController extends ChangeNotifier {
 
   void _onNetworkIdentityChanged(String? key) {
     if (key == null || key == _lastNetworkKey) return;
-    final prev = _lastNetworkKey;
     _lastNetworkKey = key;
     log('تغيّرت الشبكة');
 
@@ -393,7 +394,7 @@ class VpnController extends ChangeNotifier {
     _lastNetworkKey = await NetworkIdentity.currentKey();
 
     try {
-      final notifOk = await bridge.requestNotificationPermission()
+      await bridge.requestNotificationPermission()
           .timeout(const Duration(seconds: 30));
     } catch (e) {
       // تجاهل
