@@ -107,15 +107,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _selected != null) {
       final ok = await ctrl.connect(_selected!);
       if (!ok && mounted) {
-        final msg = ctrl.state.errorMessage ?? 'تعذّر الاتصال';
+        final msg = ctrl.state.errorMessage ?? 'تعذّر الاتصال — حاول مرة أخرى';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(msg),
             backgroundColor: Colors.redAccent,
+            duration: const Duration(seconds: 6),
             action: SnackBarAction(
               label: 'السجل',
               textColor: Colors.white,
-              onPressed: () => _openLogs(),
+              onPressed: _openLogs,
             ),
           ),
         );
@@ -161,32 +162,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         actions: [
           IconButton(
             icon: const Icon(Icons.receipt_long),
-            tooltip: 'سجل الاتصال',
+            tooltip: 'السجل',
             onPressed: _openLogs,
           ),
           IconButton(
-            icon: Badge(
-              isLabelVisible:
-                  _subState.status != SubscriptionStatus.approved,
-              child: const Icon(Icons.workspace_premium),
-            ),
-            tooltip: 'تفاصيل الاشتراك',
-            onPressed: _openSubscription,
-          ),
-          IconButton(
-            icon: Icon(
-              ctrl.autoReconnectEnabled ? Icons.sync : Icons.sync_disabled,
-            ),
-            tooltip: ctrl.autoReconnectEnabled
-                ? 'إعادة الاتصال التلقائي: مفعّل'
-                : 'إعادة الاتصال التلقائي: متوقف',
-            onPressed: () {
-              ctrl.autoReconnectEnabled = !ctrl.autoReconnectEnabled;
-            },
-          ),
-          IconButton(
             icon: const Icon(Icons.settings),
-            tooltip: 'إعدادات',
+            tooltip: 'الإعدادات',
             onPressed: _openSettings,
           ),
         ],
@@ -216,7 +197,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                   ),
 
-                // ✅ شريط الاشتراك يظهر دائماً (حتى offline)
                 if (_code != null)
                   _SubscriptionBar(
                     state: _subState,
@@ -355,7 +335,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 }
 
 // -----------------------------------------------------------------------------
-// شريط اشتراك مختصر (يدعم offline)
+// شريط الاشتراك
 // -----------------------------------------------------------------------------
 class _SubscriptionBar extends StatelessWidget {
   final SubscriptionState state;
