@@ -30,7 +30,7 @@ class VpnBridgeDesktop implements VpnBridge {
   bool _disposed = false;
 
   static const _maxReconnectAttempts = 5;
-  static const _connectTimeout = Duration(seconds: 15);
+  static const _connectTimeout = Duration(seconds: 30);
   static const _toolCheckTimeout = Duration(seconds: 5);
   static const _kickDebounceDuration = Duration(seconds: 3);
   static const _disconnectTimeout = Duration(seconds: 5);
@@ -206,7 +206,6 @@ class VpnBridgeDesktop implements VpnBridge {
         );
       }
 
-      // ✅ اكتب .conf في مسار قابل للقراءة من SYSTEM
       if (_isWindows) {
         _confPath = _windowsConfPath(config.name);
         final dir = Directory(r'C:\ProgramData\SYVPN');
@@ -250,7 +249,7 @@ class VpnBridgeDesktop implements VpnBridge {
         ));
         if (!fromWatchdog) _startWatchdog(config);
       } else {
-        final msg = errorDetail ?? 'فشل الاتصال (exit $exitCode)';
+        final msg = errorDetail ?? 'تعذّر الاتصال — حاول مرة أخرى';
         _emit(VpnState(
           status: VpnStatus.error,
           errorMessage: msg,
@@ -262,7 +261,7 @@ class VpnBridgeDesktop implements VpnBridge {
     } on VpnException {
       rethrow;
     } catch (e, st) {
-      final msg = 'استثناء: $e';
+      final msg = 'تعذّر الاتصال — حاول مرة أخرى';
       _emit(VpnState(
         status: VpnStatus.error,
         errorMessage: msg,
@@ -341,17 +340,16 @@ class VpnBridgeDesktop implements VpnBridge {
   Future<(int, String?)> _runWindowsConnect(String confPath) async {
     final exe = await _findWireGuardWindows();
     if (exe == null) {
-      return (1, 'wireguard.exe غير موجود. أعد تثبيت WireGuard.');
+      return (1, 'WireGuard غير مثبت على هذا الجهاز.\n'
+          'حمّله من: https://www.wireguard.com/install/');
     }
 
     final name = p.basenameWithoutExtension(confPath);
 
-    // ✅ 1) إذا الخدمة تعمل — لا شيء
     if (await _isTunnelAlive(name)) {
       return (0, null);
     }
 
-    // ✅ 2) اضبط صلاحيات ProgramData (SYSTEM + Administrators فقط)
     try {
       await Process.run('icacls', [
         r'C:\ProgramData\SYVPN',
@@ -361,7 +359,6 @@ class VpnBridgeDesktop implements VpnBridge {
       ]).timeout(const Duration(seconds: 10));
     } catch (_) {}
 
-    // ✅ 3) إذا الخدمة موجودة لكن متوقفة → حاول `sc start` (قد يحتاج UAC)
     if (await _serviceExists(name)) {
       final r = await _runSafe(
         'powershell',
@@ -376,7 +373,7 @@ class VpnBridgeDesktop implements VpnBridge {
         _connectTimeout,
       );
       if (r != null && r.$1 == 0) {
-        for (var i = 0; i < 20; i++) {
+        for (var i = 0; i < 60; i++) {
           await Future.delayed(const Duration(milliseconds: 500));
           if (await _isTunnelAlive(name)) {
             return (0, null);
@@ -385,7 +382,6 @@ class VpnBridgeDesktop implements VpnBridge {
       }
     }
 
-    // ✅ 4) installtunnelservice عبر runas (UAC)
     final r = await _runSafe(
       'powershell',
       [
@@ -400,7 +396,7 @@ class VpnBridgeDesktop implements VpnBridge {
     );
 
     if (r == null) {
-      return (1, 'انتهت مهلة تثبيت خدمة النفق (15 ثانية).');
+      return (1, 'انتهت مهلة الاتصال — تحقق من الإنترنت وحاول مرة أخرى.');
     }
 
     final (code, _, stderrStr) = r;
@@ -408,13 +404,13 @@ class VpnBridgeDesktop implements VpnBridge {
       final err = stderrStr.trim();
       return (
         code,
-        'فشل تثبيت خدمة النفق (exit $code).'
-            '${err.isNotEmpty ? '\n$err' : ''}\n'
-            'تأكد أنك وافقت على UAC.',
+        'تعذّر تشغيل VPN.'
+            '${err.isNotEmpty ? '\n\n$err' : ''}\n\n'
+            'حاول مرة أخرى. إذا استمرت المشكلة، افتح "السجل" للتفاصيل.',
       );
     }
 
-    for (var i = 0; i < 20; i++) {
+    for (var i = 0; i < 60; i++) {
       await Future.delayed(const Duration(milliseconds: 500));
       if (await _isTunnelAlive(name)) {
         return (0, null);
@@ -422,7 +418,7 @@ class VpnBridgeDesktop implements VpnBridge {
     }
 
     final diag = await _diagnoseWindows(name);
-    return (1, 'الخدمة WireGuardTunnel\$$name لم تبدأ خلال 10 ثوانٍ.\n$diag');
+    return (1, diag);
   }
 
   Future<bool> _serviceExists(String name) async {
@@ -435,26 +431,30 @@ class VpnBridgeDesktop implements VpnBridge {
     }
   }
 
+  /// ✅ رسالة خطأ واضحة — بدون sc query / sc queryex / services.msc
   Future<String> _diagnoseWindows(String name) async {
-    final buf = StringBuffer();
-    try {
-      final q = await Process.run('sc', ['query', 'WireGuardTunnel\$$name'])
-          .timeout(const Duration(seconds: 5));
-      buf.writeln('sc query:');
-      buf.writeln(q.stdout);
-      if ((q.stderr as String).isNotEmpty) buf.writeln(q.stderr);
-    } catch (_) {}
+    final exe = await _findWireGuardWindows();
+    if (exe == null) {
+      return 'WireGuard غير مثبت على هذا الجهاز.\n'
+          'حمّله من: https://www.wireguard.com/install/';
+    }
 
-    try {
-      final q = await Process.run('sc', ['queryex', 'WireGuardTunnel\$$name'])
-          .timeout(const Duration(seconds: 5));
-      buf.writeln('sc queryex:');
-      buf.writeln(q.stdout);
-    } catch (_) {}
+    final exists = await _serviceExists(name);
+    if (exists) {
+      return 'تعذّر تشغيل VPN.\n\n'
+          'الأسباب المحتملة:\n'
+          '• الاتصال بالإنترنت غير مستقر\n'
+          '• إعدادات VPN غير صحيحة\n'
+          '• صلاحيات المسؤول غير متاحة\n\n'
+          'حاول مرة أخرى. إذا استمرت المشكلة، افتح "السجل" للتفاصيل.';
+    }
 
-    buf.writeln('افتح services.msc وتحقق من WireGuardTunnel\$$name.');
-    buf.writeln('وراجع eventvwr → Windows Logs → System.');
-    return buf.toString();
+    return 'تعذّر تشغيل VPN.\n\n'
+        'الأسباب المحتملة:\n'
+        '• WireGuard غير مثبت — ثبّته من wireguard.com\n'
+        '• صلاحيات المسؤول غير متاحة — وافق على UAC\n'
+        '• الاتصال بالإنترنت غير مستقر\n\n'
+        'حاول مرة أخرى. إذا استمرت المشكلة، افتح "السجل" للتفاصيل.';
   }
 
   // ==================================================================
@@ -589,7 +589,8 @@ class VpnBridgeDesktop implements VpnBridge {
         final r = await Process.run('sc', ['query', 'WireGuardTunnel\$$name'])
             .timeout(const Duration(seconds: 5));
         final out = r.stdout.toString().toUpperCase();
-        return r.exitCode == 0 && out.contains('RUNNING');
+        return r.exitCode == 0 &&
+            (out.contains('RUNNING') || out.contains('STARTING'));
       }
 
       const ipCandidates = [
