@@ -67,10 +67,7 @@ class VpnBridgeDesktop implements VpnBridge {
         if (await _isTunnelAlive(cfg.name)) {
           _lastConfig = cfg;
           _tunnelName = cfg.name;
-          _confPath = p.join(
-            (await getApplicationSupportDirectory()).path,
-            '${cfg.name}.conf',
-          );
+          _confPath = _windowsConfPath(cfg.name);
           _emit(VpnState(
             status: VpnStatus.connected,
             activeConfigName: cfg.name,
@@ -209,8 +206,18 @@ class VpnBridgeDesktop implements VpnBridge {
         );
       }
 
-      final dir = await getApplicationSupportDirectory();
-      _confPath = p.join(dir.path, '${config.name}.conf');
+      // ✅ اكتب .conf في مسار قابل للقراءة من SYSTEM
+      if (_isWindows) {
+        _confPath = _windowsConfPath(config.name);
+        final dir = Directory(r'C:\ProgramData\SYVPN');
+        if (!await dir.exists()) {
+          await dir.create(recursive: true);
+        }
+      } else {
+        final dir = await getApplicationSupportDirectory();
+        _confPath = p.join(dir.path, '${config.name}.conf');
+      }
+
       final confFile = File(_confPath!);
       if (!await confFile.exists() ||
           (await confFile.readAsString()) != config.toConf()) {
@@ -266,6 +273,9 @@ class VpnBridgeDesktop implements VpnBridge {
       throw VpnException(msg, code: 'CONNECT_EXCEPTION');
     }
   }
+
+  String _windowsConfPath(String name) =>
+      p.join(r'C:\ProgramData\SYVPN', '$name.conf');
 
   // ==================================================================
   // _runSafe
@@ -334,9 +344,58 @@ class VpnBridgeDesktop implements VpnBridge {
       return (1, 'wireguard.exe غير موجود. أعد تثبيت WireGuard.');
     }
 
+    final name = p.basenameWithoutExtension(confPath);
+
+    // ✅ 1) إذا الخدمة تعمل — لا شيء
+    if (await _isTunnelAlive(name)) {
+      return (0, null);
+    }
+
+    // ✅ 2) اضبط صلاحيات ProgramData (SYSTEM + Administrators فقط)
+    try {
+      await Process.run('icacls', [
+        r'C:\ProgramData\SYVPN',
+        '/inheritance:r',
+        '/grant:r', 'SYSTEM:(OI)(CI)F',
+        '/grant:r', 'Administrators:(OI)(CI)F',
+      ]).timeout(const Duration(seconds: 10));
+    } catch (_) {}
+
+    // ✅ 3) إذا الخدمة موجودة لكن متوقفة → حاول `sc start` (قد يحتاج UAC)
+    if (await _serviceExists(name)) {
+      final r = await _runSafe(
+        'powershell',
+        [
+          '-Command',
+          'Start-Process',
+          '-FilePath', '"sc.exe"',
+          '-ArgumentList', '"start", "WireGuardTunnel\$$name"',
+          '-Verb', 'RunAs',
+          '-Wait',
+        ],
+        _connectTimeout,
+      );
+      if (r != null && r.$1 == 0) {
+        for (var i = 0; i < 20; i++) {
+          await Future.delayed(const Duration(milliseconds: 500));
+          if (await _isTunnelAlive(name)) {
+            return (0, null);
+          }
+        }
+      }
+    }
+
+    // ✅ 4) installtunnelservice عبر runas (UAC)
     final r = await _runSafe(
-      exe,
-      ['/installtunnelservice', confPath],
+      'powershell',
+      [
+        '-Command',
+        'Start-Process',
+        '-FilePath', '"$exe"',
+        '-ArgumentList', '"/installtunnelservice", "$confPath"',
+        '-Verb', 'RunAs',
+        '-Wait',
+      ],
       _connectTimeout,
     );
 
@@ -351,19 +410,29 @@ class VpnBridgeDesktop implements VpnBridge {
         code,
         'فشل تثبيت خدمة النفق (exit $code).'
             '${err.isNotEmpty ? '\n$err' : ''}\n'
-            'تأكد أن التطبيق يعمل كمسؤول (Run as Administrator).'
+            'تأكد أنك وافقت على UAC.',
       );
     }
 
-    final name = p.basenameWithoutExtension(confPath);
-
     for (var i = 0; i < 20; i++) {
       await Future.delayed(const Duration(milliseconds: 500));
-      if (await _isTunnelAlive(name)) return (0, null);
+      if (await _isTunnelAlive(name)) {
+        return (0, null);
+      }
     }
 
     final diag = await _diagnoseWindows(name);
     return (1, 'الخدمة WireGuardTunnel\$$name لم تبدأ خلال 10 ثوانٍ.\n$diag');
+  }
+
+  Future<bool> _serviceExists(String name) async {
+    try {
+      final r = await Process.run('sc', ['query', 'WireGuardTunnel\$$name'])
+          .timeout(const Duration(seconds: 5));
+      return r.exitCode == 0;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<String> _diagnoseWindows(String name) async {
@@ -541,7 +610,6 @@ class VpnBridgeDesktop implements VpnBridge {
         }
       }
 
-      // ✅ بديل: wg show (يعمل إذا كانت wireguard-tools مثبتة)
       if (_isLinux) {
         try {
           final r = await Process.run('wg', ['show', name])
@@ -567,8 +635,15 @@ class VpnBridgeDesktop implements VpnBridge {
         final exe = await _findWireGuardWindows();
         if (exe != null) {
           await _runSafe(
-            exe,
-            ['/uninstalltunnelservice', name],
+            'powershell',
+            [
+              '-Command',
+              'Start-Process',
+              '-FilePath', '"$exe"',
+              '-ArgumentList', '"/uninstalltunnelservice", "$name"',
+              '-Verb', 'RunAs',
+              '-Wait',
+            ],
             const Duration(seconds: 10),
           );
         }
@@ -631,15 +706,12 @@ class VpnBridgeDesktop implements VpnBridge {
     }
   }
 
-  // ✅ إعادة تشغيل النفق (public kick).
-  //
-  // على سطح المكتب: يعيد رفع النفق (down + up) عبر `_invokeKick()`.
-  // - يتحقق من أن الحالة connected (وإلا يرمي).
-  // - يلغي أي debounce معلق أولاً.
-  // - يرمي VpnException عند الفشل.
+  // ==================================================================
+  // kick / connectLastConfig
+  // ==================================================================
+
   @override
   Future<void> kick() async {
-    // ألغِ أي debounce معلق — نريد kick فوري
     _kickDebounce?.cancel();
     _kickDebounce = null;
 
@@ -667,7 +739,6 @@ class VpnBridgeDesktop implements VpnBridge {
     }
   }
 
-  // ✅ تنفيذ صريح — يضمن عدم الاعتماد على التنفيذ الافتراضي في الواجهة
   @override
   Future<void> connectLastConfig() async {
     final cfg = await configFromLastSaved();
