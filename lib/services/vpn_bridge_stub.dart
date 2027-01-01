@@ -53,10 +53,6 @@ class VpnBridgeStub implements VpnBridge {
   @override
   Future<void> disconnect() async {}
 
-  /// ✅ إعادة تشغيل النفق — غير مدعومة على هذه المنصة.
-  ///
-  /// نرمي VpnException بنفس أسلوب connect/connectLastConfig
-  /// حتى يعرف المستدعي أن العملية غير ممكنة (بدلاً من no-op صامت).
   @override
   Future<void> kick() async {
     throw VpnException(
@@ -65,7 +61,6 @@ class VpnBridgeStub implements VpnBridge {
     );
   }
 
-  // ✅ تنفيذ صريح — يضمن عدم الاعتماد على التنفيذ الافتراضي في الواجهة
   @override
   Future<void> connectLastConfig() async {
     throw VpnException(
@@ -152,7 +147,6 @@ class VpnBridgeStub implements VpnBridge {
   @override
   Future<Map<String, dynamic>?> getLastConfig() async => null;
 
-  // ✅ جديد — مطلوب لتطبيق VpnBridge
   @override
   Future<VpnConfig> configFromLastSaved() async {
     throw VpnException(
@@ -163,6 +157,18 @@ class VpnBridgeStub implements VpnBridge {
 
   @override
   Future<void> clearLastConfig() async {}
+
+  // ✅ جديد — selected config (لا يُمسح عند disconnect)
+  @override
+  Future<void> saveSelectedConfig(VpnConfig config) async {
+    // غير مدعوم على هذه المنصة — no-op
+  }
+
+  @override
+  Future<VpnConfig?> getSelectedConfig() async => null;
+
+  @override
+  Future<void> clearSelectedConfig() async {}
 
   // ------------------------------------------------------------------
   // دوال مساعدة
