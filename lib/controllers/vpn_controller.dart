@@ -141,7 +141,7 @@ class VpnController extends ChangeNotifier {
     if (lower.contains('sc query') ||
         lower.contains('sc queryex') ||
         lower.contains('service_name') ||
-        lower.contains('wireguardtunnel$')) {
+        lower.contains('wireguardtunnel')) {
       return;
     }
 
