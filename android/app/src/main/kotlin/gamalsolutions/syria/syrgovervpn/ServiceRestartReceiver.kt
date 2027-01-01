@@ -19,10 +19,6 @@ class ServiceRestartReceiver : BroadcastReceiver() {
         private const val REQ_CODE = 2001
         private const val JOB_ID = 2002
 
-        /**
-         * جدولة إعادة تشغيل بعد [minutes] دقيقة.
-         * @param minutes 0 = فوري (خلال ثانية واحدة)
-         */
         fun scheduleAlarm(context: Context, minutes: Int) {
             val appContext = context.applicationContext
             val am = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -33,7 +29,6 @@ class ServiceRestartReceiver : BroadcastReceiver() {
 
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    // Android 12+ — قد يحتاج canScheduleExactAlarms()
                     if (am.canScheduleExactAlarms()) {
                         am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
                         Log.d(TAG, "Restart alarm (exact) in ${delayMs}ms")
@@ -42,7 +37,6 @@ class ServiceRestartReceiver : BroadcastReceiver() {
                         Log.d(TAG, "Restart alarm (inexact) in ${delayMs}ms")
                     }
                 } else {
-                    // ✅ Android < 12: exact alarms دائماً مسموحة
                     am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
                     Log.d(TAG, "Restart alarm (exact) in ${delayMs}ms")
                 }
@@ -52,22 +46,18 @@ class ServiceRestartReceiver : BroadcastReceiver() {
             }
         }
 
-        /**
-         * جدولة عبر JobScheduler — تعمل حتى لو مُنع startForegroundService من BroadcastReceiver.
-         */
         fun scheduleJob(context: Context, delayMs: Long = 5_000L) {
             val appContext = context.applicationContext
             val js = appContext.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
             val component = ComponentName(appContext, RestartJobService::class.java)
 
-            // ✅ تأكد أن minimumLatency >= 1s (تجنب setMinimumLatency(0))
             val minLatency = delayMs.coerceAtLeast(1_000L)
             val overrideDeadline = minLatency + 10_000L
 
             val job = JobInfo.Builder(JOB_ID, component)
                 .setMinimumLatency(minLatency)
                 .setOverrideDeadline(overrideDeadline)
-                .setPersisted(true)  // يحتاج RECEIVE_BOOT_COMPLETED
+                .setPersisted(true)
                 .build()
 
             try {
@@ -76,7 +66,7 @@ class ServiceRestartReceiver : BroadcastReceiver() {
                 if (result != JobScheduler.RESULT_SUCCESS) {
                     NotificationErrorLogger.log(
                         appContext, "ServiceRestartReceiver/scheduleJob", null,
-                        "js.schedule returned $result (may need RECEIVE_BOOT_COMPLETED)"
+                        "js.schedule returned $result"
                     )
                 }
             } catch (e: Throwable) {
@@ -115,19 +105,27 @@ class ServiceRestartReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         val app = appContext as? MyVpnApp
 
-        if (app?.isAutoStartEnabled() != true) {
-            Log.i(TAG, "auto_start disabled — skip")
-            return
-        }
-
         val hasConfig = try {
-            ConfigPersistence.loadLastConfig(appContext) != null
+            ConfigPersistence.loadLastConfig(appContext) != null ||
+                ConfigPersistence.loadSelectedConfig(appContext) != null
         } catch (e: Throwable) {
-            Log.w(TAG, "loadLastConfig failed", e)
+            Log.w(TAG, "loadConfig failed", e)
             false
         }
-        if (!hasConfig) {
-            Log.i(TAG, "no saved config — skip")
+
+        // ✅ wasConnected: هل كانت هناك جلسة جارية؟
+        val wasConnected = try {
+            MyVpnService.getInstance() != null
+        } catch (_: Throwable) { false }
+
+        val shouldRestart = hasConfig && (wasConnected || app?.isAutoStartEnabled() == true)
+
+        if (!shouldRestart) {
+            Log.i(
+                TAG,
+                "skip restart: hasConfig=$hasConfig wasConnected=$wasConnected " +
+                    "autoStart=${app?.isAutoStartEnabled()}"
+            )
             return
         }
 
@@ -140,20 +138,14 @@ class ServiceRestartReceiver : BroadcastReceiver() {
             return
         }
 
-        // ✅ فحص إضافي: isRunning قد يكون true حتى لو الخدمة ميتة
-        //    (إذا قُتلت بدون onDestroy)
-        if (MyVpnService.isRunning && MyVpnService.getInstance() != null) {
-            Log.i(TAG, "VPN service already running (isRunning=true, instance != null) — skip")
-            return
-        }
-        
-        if (MyVpnService.isRunning && MyVpnService.getInstance() == null) {
-            Log.w(TAG, "VPN service isRunning=true but instance=null — service likely dead, restarting")
-            NotificationErrorLogger.log(
-                appContext, "ServiceRestartReceiver/staleInstance", null,
-                "isRunning=true but instance=null"
-            )
-        }
+        // ✅ لا تثق بـ isRunning/instance (stale بعد SIGKILL).
+        //    أرسل ACTION_START دائمًا — idempotent.
+        Log.i(
+            TAG,
+            "dispatching ACTION_START (idempotent) — " +
+                "isRunning=${MyVpnService.isRunning} " +
+                "instance=${MyVpnService.getInstance() != null}"
+        )
 
         val svc = Intent(appContext, MyVpnService::class.java).apply {
             action = MyVpnService.ACTION_START
@@ -165,7 +157,7 @@ class ServiceRestartReceiver : BroadcastReceiver() {
                 appContext.startService(svc)
             }
             app?.recordStartAttempt()
-            Log.i(TAG, "VPN service started")
+            Log.i(TAG, "VPN service start dispatched")
             true
         } catch (e: Throwable) {
             Log.e(TAG, "start failed: ${e.javaClass.simpleName}: ${e.message}", e)
