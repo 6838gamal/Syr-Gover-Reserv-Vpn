@@ -557,6 +557,23 @@ class MyVpnService : VpnService() {
         VpnLogger.log(TAG, "onTaskRemoved — app swiped from recents")
         NotificationErrorLogger.log(this, "onTaskRemoved", null, "app removed from recents")
 
+        // ✅ تحقق إذا كانت الخدمة لا تزال تعمل
+        if (isRunning && currentTunnelState == Tunnel.State.UP) {
+            Log.i(TAG, "onTaskRemoved: VPN still UP — no action needed")
+            VpnLogger.log(TAG, "onTaskRemoved: VPN still UP — no action needed")
+        } else {
+            Log.w(TAG, "onTaskRemoved: VPN DOWN — scheduling immediate restart")
+            VpnLogger.log(TAG, "onTaskRemoved: VPN DOWN — scheduling immediate restart")
+            try {
+                ServiceRestartReceiver.scheduleAlarm(this, 1_000L)
+                Log.i(TAG, "onTaskRemoved: alarm(1s) scheduled for restart")
+                VpnLogger.log(TAG, "onTaskRemoved: alarm(1s) scheduled for restart")
+            } catch (e: Throwable) {
+                Log.w(TAG, "onTaskRemoved: scheduleAlarm failed", e)
+                VpnLogger.error(TAG, "onTaskRemoved: scheduleAlarm failed", e)
+            }
+        }
+
         try {
             ServiceRestartReceiver.scheduleJob(this, 5_000L)
             Log.d(TAG, "onTaskRemoved: JobScheduler safety net scheduled")
@@ -670,7 +687,6 @@ class MyVpnService : VpnService() {
         appContext = null
         currentTunnelState = Tunnel.State.DOWN
         tunnelUpTimeMs = 0L
-        try { VpnStateBus.reset() } catch (_: Throwable) {}
 
         val app = application as? MyVpnApp
         val hasSavedConfig = try {
@@ -686,6 +702,13 @@ class MyVpnService : VpnService() {
                 "wasConnected=$wasConnected autoStart=${app?.isAutoStartEnabled()} " +
                 "isManualStop=$isManualStop isRevoked=$isRevoked"
         )
+
+        // ✅ لا تستدعِ VpnStateBus.reset() إذا willRestart == true
+        if (willRestart) {
+            try { VpnStateBus.emit("connecting", "جارٍ إعادة الاتصال...", null) } catch (_: Throwable) {}
+        } else {
+            try { VpnStateBus.reset() } catch (_: Throwable) {}
+        }
 
         when {
             isManualStop || isRevoked -> {
