@@ -26,7 +26,7 @@ class VpnHealthMonitor(
     private val maxConnectivityFails = 3
 
     private var lastReconnectAttemptMs: Long = 0
-    private val reconnectThrottleMs: Long = 30_000L
+    private val reconnectThrottleMs: Long = 10_000L
 
     private val dnsServers = listOf(
         "1.1.1.1" to 53,
