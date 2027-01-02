@@ -11,10 +11,23 @@ import android.util.Log
 /**
  * يراقب تغيّر الشبكة (Wi-Fi ↔ بيانات، أو عودة الشبكة بعد انقطاع).
  *
+ * ⚠️ ملاحظة: CONNECTIVITY_CHANGE مهمل من API 24 (Android 7).
+ *    هذا الـ Receiver يعمل بشكل موثوق فقط على API < 24.
+ *    على API 24+، NetworkMonitor (registerNetworkCallback) يغطي مراقبة الشبكة،
+ *    و VpnHealthMonitor يتولى إعادة الاتصال الدوري.
+ *
  * السلوك:
  *  - إذا عادت الشبكة وكانت الخدمة تعمل → يستدعي kick() لإعادة الاتصال.
  *  - إذا عادت الشبكة وكانت الخدمة متوقفة و auto_start مفعّل → يعيد تشغيل الخدمة.
  *  - إذا فُقدت الشبكة → لا يفعل شيئاً (WireGuard يكتشف ذلك بنفسه).
+ *
+ * ✅ الإصلاحات:
+ *  - scheduleAlarm(appContext, 120_000L) بدلاً من 2 (ميلي ثانية)
+ *  - recordStartAttempt قبل startForegroundService
+ *  - فحص lastStopReason (عدم إعادة التشغيل بعد إيقاف يدوي)
+ *  - فحص loadLastConfig || loadSelectedConfig
+ *  - hasInternet يفحص الشبكة الحقيقية (غير VPN) + VALIDATED
+ *  - التحقق من intent.action
  */
 class ConnectivityReceiver : BroadcastReceiver() {
 
@@ -26,6 +39,13 @@ class ConnectivityReceiver : BroadcastReceiver() {
         val action = intent.action
         Log.d(TAG, "ConnectivityReceiver: action=$action")
 
+        // ✅ تحقق من action
+        if (action != "android.net.conn.CONNECTIVITY_CHANGE" &&
+            action != "android.net.wifi.WIFI_STATE_CHANGED") {
+            Log.w(TAG, "ConnectivityReceiver: unexpected action $action — ignoring")
+            return
+        }
+
         val appContext = context.applicationContext
         val app = appContext as? MyVpnApp
 
@@ -36,7 +56,15 @@ class ConnectivityReceiver : BroadcastReceiver() {
             return
         }
 
-        // ✅ فحص الشبكة
+        // ✅ فحص lastStopReason (عدم إعادة التشغيل بعد إيقاف يدوي)
+        val lastStopReason = app?.getLastStopReason()
+        val wasManualStop = lastStopReason == "manual_stop" || lastStopReason == "revoked"
+        if (wasManualStop) {
+            Log.i(TAG, "ConnectivityReceiver: manual stop ($lastStopReason) — skip")
+            return
+        }
+
+        // ✅ فحص الشبكة الحقيقية
         val hasNet = hasInternet(appContext)
         Log.d(TAG, "ConnectivityReceiver: hasInternet=$hasNet")
 
@@ -63,13 +91,14 @@ class ConnectivityReceiver : BroadcastReceiver() {
 
     private fun restartVpnIfPossible(appContext: Context, app: MyVpnApp?) {
         val hasConfig = try {
-            ConfigPersistence.loadLastConfig(appContext) != null
+            ConfigPersistence.loadLastConfig(appContext) != null ||
+                ConfigPersistence.loadSelectedConfig(appContext) != null
         } catch (_: Throwable) {
             false
         }
 
         if (!hasConfig) {
-            Log.d(TAG, "ConnectivityReceiver: no saved config — skip restart")
+            Log.d(TAG, "ConnectivityReceiver: no saved/selected config — skip restart")
             return
         }
 
@@ -83,29 +112,41 @@ class ConnectivityReceiver : BroadcastReceiver() {
             val svc = Intent(appContext, MyVpnService::class.java).apply {
                 action = MyVpnService.ACTION_START
             }
+
+            // ✅ سجّل المحاولة قبل start
+            app?.recordStartAttempt()
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 appContext.startForegroundService(svc)
             } else {
                 appContext.startService(svc)
             }
-            app?.recordStartAttempt()
         } catch (e: Throwable) {
             Log.w(TAG, "ConnectivityReceiver: restart failed", e)
             NotificationErrorLogger.log(appContext, "ConnectivityReceiver/restart", e)
             // شبكة أمان
             try {
-                ServiceRestartReceiver.scheduleAlarm(appContext, 2)
+                ServiceRestartReceiver.scheduleAlarm(appContext, 120_000L)
             } catch (_: Throwable) {}
         }
     }
 
+    /**
+     * ✅ يفحص الشبكة الحقيقية (غير VPN) + VALIDATED
+     */
     private fun hasInternet(context: Context): Boolean {
         return try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val n = cm.activeNetwork ?: return false
-                val c = cm.getNetworkCapabilities(n) ?: return false
-                c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                // ✅ ابحث عن شبكة حقيقية (غير VPN)
+                val realNetwork = cm.allNetworks.firstOrNull { n ->
+                    val c = cm.getNetworkCapabilities(n)
+                    c != null &&
+                        !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                        c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                }
+                realNetwork != null
             } else {
                 @Suppress("DEPRECATION")
                 cm.activeNetworkInfo?.isConnected == true
