@@ -26,30 +26,24 @@ class MyVpnApp : Application() {
 
         const val JOB_ID_WATCHDOG = 3001
 
-        @Volatile
-        var instance: MyVpnApp? = null
+        @Volatile var instance: MyVpnApp? = null
             private set
 
-        @Volatile
-        var networkMonitor: NetworkMonitor? = null
+        @Volatile var networkMonitor: NetworkMonitor? = null
             private set
 
-        @Volatile
-        var healthMonitor: VpnHealthMonitor? = null
+        @Volatile var healthMonitor: VpnHealthMonitor? = null
             private set
     }
 
-    // ✅ ioScope للكتابة غير المتزامنة في NotificationErrorLogger
     val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    // ✅ عدّاد أخطاء التهيئة
     private val initErrors = AtomicInteger(0)
 
     override fun onCreate() {
         super.onCreate()
         instance = this
 
-        // تهيئة المسجل أولاً
         safeInit("VpnLogger") {
             VpnLogger.init(this)
             VpnLogger.log(TAG, "MyVpnApp.onCreate (pkg=$packageName, sdk=${Build.VERSION.SDK_INT})")
@@ -57,18 +51,12 @@ class MyVpnApp : Application() {
 
         Log.d(TAG, "MyVpnApp.onCreate (pkg=$packageName, sdk=${Build.VERSION.SDK_INT})")
 
-        // التقاط أي انهيار غير معالج
         safeInit("GlobalExceptionHandler") { setupGlobalExceptionHandler() }
 
-        // 1. قنوات الإشعارات
         safeInit("NotificationChannels") { createNotificationChannels() }
 
-        // 2. VpnStateBus
-        safeInit("VpnStateBus") {
-            VpnStateBus.init(this)
-        }
+        safeInit("VpnStateBus") { VpnStateBus.init(this) }
 
-        // 3. مراقب الشبكة
         safeInit("NetworkMonitor") {
             val nm = NetworkMonitor(this)
             nm.start()
@@ -76,7 +64,6 @@ class MyVpnApp : Application() {
             VpnLogger.log(TAG, "NetworkMonitor started")
         }
 
-        // 4. مراقب صحة VPN
         safeInit("VpnHealthMonitor") {
             val nm = networkMonitor
             if (nm == null) {
@@ -89,7 +76,6 @@ class MyVpnApp : Application() {
             VpnLogger.log(TAG, "VpnHealthMonitor started")
         }
 
-        // 5. متتبع دورة حياة التطبيق
         safeInit("ProcessLifecycle") {
             ProcessLifecycleOwner.get().lifecycle.addObserver(
                 object : DefaultLifecycleObserver {
@@ -111,10 +97,8 @@ class MyVpnApp : Application() {
             )
         }
 
-        // 6. جدولة JobScheduler للمراقبة الدورية
         safeInit("WatchdogSchedule") { ensureWatchdogScheduled() }
 
-        // 7. إن كان auto_start مفعّلاً، حاول تشغيل VPN الآن
         safeInit("AutoStartOnAppCreate") {
             if (isAutoStartEnabled()) {
                 Log.d(TAG, "auto_start enabled — scheduling immediate restart check")
@@ -126,9 +110,6 @@ class MyVpnApp : Application() {
         VpnLogger.log(TAG, "MyVpnApp.onCreate completed (initErrors=${initErrors.get()})")
     }
 
-    // ============================================================
-    // التقاط الاستثناءات غير المعالجة
-    // ============================================================
     private fun setupGlobalExceptionHandler() {
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         if (defaultHandler is MyUncaughtExceptionHandler) {
@@ -156,9 +137,6 @@ class MyVpnApp : Application() {
         }
     }
 
-    // ============================================================
-    // قنوات الإشعارات
-    // ============================================================
     private fun createNotificationChannels() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = getSystemService(NotificationManager::class.java) ?: return
@@ -194,11 +172,7 @@ class MyVpnApp : Application() {
         VpnLogger.log(TAG, "Notification channels created")
     }
 
-    // ============================================================
-    // JobScheduler — تفويض إلى BootJobService (مصدر واحد)
-    // ============================================================
     fun ensureWatchdogScheduled(): Boolean {
-        // ✅ لا تجدول إذا كان auto_start معطلاً
         if (!isAutoStartEnabled()) {
             Log.d(TAG, "ensureWatchdogScheduled: auto_start disabled — skip")
             VpnLogger.log(TAG, "ensureWatchdogScheduled: auto_start disabled — skip")
@@ -225,9 +199,6 @@ class MyVpnApp : Application() {
         }
     }
 
-    // ============================================================
-    // SharedPreferences helpers — مصدر واحد للحقيقة
-    // ============================================================
     fun isAutoStartEnabled(): Boolean {
         return try {
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -271,7 +242,6 @@ class MyVpnApp : Application() {
         } catch (_: Throwable) {}
     }
 
-    // ✅ دوال قراءة جديدة
     fun getLastStartAttempt(): Long {
         return try {
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -286,12 +256,8 @@ class MyVpnApp : Application() {
         } catch (_: Throwable) { null }
     }
 
-    // ✅ عدّاد أخطاء التهيئة
     fun getInitErrorCount(): Int = initErrors.get()
 
-    // ============================================================
-    // Utility: تنفيذ آمن مع تسجيل الخطأ
-    // ============================================================
     private inline fun safeInit(name: String, block: () -> Unit) {
         try {
             block()
