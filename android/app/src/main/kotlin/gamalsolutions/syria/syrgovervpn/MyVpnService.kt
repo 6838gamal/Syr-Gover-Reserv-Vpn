@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.PowerManager
@@ -85,7 +87,7 @@ class MyVpnService : VpnService() {
         private const val WAKELOCK_TIMEOUT_MS = 10 * 60 * 1000L
         private const val SAFETY_NET_INTERVAL_MS = 2 * 60 * 1000L
 
-        // ✅ Heartbeat: كل دقيقة
+        // ✅ Heartbeat: كل 30 ثانية
         private const val HEARTBEAT_INTERVAL_MS = 30_000L
         private const val HEARTBEAT_REQ_CODE = 9999
 
@@ -285,7 +287,7 @@ class MyVpnService : VpnService() {
         acquireWakeLock()
         scheduleSafetyNetJob()
         startWakeLockRefreshJob()
-        scheduleHeartbeat()   // ✅ جديد
+        scheduleHeartbeat()
 
         try {
             createChannel()
@@ -306,7 +308,6 @@ class MyVpnService : VpnService() {
         }
     }
 
-    // ✅ Heartbeat: جدول Alarm كل دقيقة
     private fun scheduleHeartbeat() {
         try {
             val am = getSystemService(ALARM_SERVICE) as AlarmManager
@@ -384,16 +385,29 @@ class MyVpnService : VpnService() {
                     Log.d(TAG, "wakeLock refresh tick")
                     acquireWakeLock()
                     scheduleSafetyNetJob()
-                    scheduleHeartbeat()   // ✅ جديد
+                    scheduleHeartbeat()
                 }
             }
+        }
+    }
+
+    // ✅ جديد: تحقق من وجود واجهة VPN في النظام
+    private fun countVpnNetworks(): Int {
+        return try {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.allNetworks.count { n ->
+                cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "countVpnNetworks failed", e)
+            -1
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "onStartCommand action=${intent?.action}")
         VpnLogger.log(TAG, "onStartCommand action=${intent?.action} startId=$startId")
-        scheduleHeartbeat()   // ✅ جدول heartbeat عند كل start
+        scheduleHeartbeat()
 
         if (intent == null) {
             Log.w(TAG, "Restarted by system (START_STICKY/Always-On) — attempting auto-reconnect")
@@ -469,7 +483,7 @@ class MyVpnService : VpnService() {
             VpnLogger.error(TAG, "onTaskRemoved scheduleJob failed", e)
         }
 
-        scheduleHeartbeat()   // ✅ جديد
+        scheduleHeartbeat()
 
         super.onTaskRemoved(rootIntent)
     }
@@ -518,14 +532,12 @@ class MyVpnService : VpnService() {
         VpnLogger.log(TAG, "onDestroy")
         isDestroying = true
 
-        // ✅ Logs إضافية
         VpnLogger.log(
             TAG,
             "onDestroy: ENTER — lastArgs=${lastArgs != null} " +
                 "tunnelState=${currentTunnelState} isManualStop=$isManualStop isRevoked=$isRevoked"
         )
 
-        // ✅ احسب wasConnected قبل تصفير lastArgs/currentTunnelState
         val wasConnected = lastArgs != null || currentTunnelState == Tunnel.State.UP
 
         try {
@@ -577,7 +589,7 @@ class MyVpnService : VpnService() {
                 try {
                     ServiceRestartReceiver.scheduleAlarm(this, 0)
                     ServiceRestartReceiver.scheduleJob(this, 30_000L)
-                    scheduleHeartbeat()   // ✅ جديد
+                    scheduleHeartbeat()
                     VpnLogger.log(TAG, "onDestroy: alarm(0) + job(30s) + heartbeat scheduled")
                 } catch (e: Throwable) {
                     Log.w(TAG, "onDestroy scheduleAlarm/Job failed", e)
@@ -601,7 +613,7 @@ class MyVpnService : VpnService() {
 
         acquireWakeLock()
         scheduleSafetyNetJob()
-        scheduleHeartbeat()   // ✅ جديد
+        scheduleHeartbeat()
 
         try {
             startForegroundSafe(
@@ -632,7 +644,7 @@ class MyVpnService : VpnService() {
 
                 acquireWakeLock()
                 scheduleSafetyNetJob()
-                scheduleHeartbeat()   // ✅ جديد
+                scheduleHeartbeat()
 
                 try {
                     startForegroundSafe(
@@ -853,6 +865,30 @@ class MyVpnService : VpnService() {
                     autoReconnectAttempts = 0
                     try { VpnStateBus.emit("connected", null, currentConfigName) } catch (_: Throwable) {}
                     updateNotification("متصل — $currentConfigName")
+
+                    // ✅ Logs إضافية: تحقق من واجهة VPN
+                    val vpnNetCount = countVpnNetworks()
+                    VpnLogger.log(TAG, "connect: VPN networks count=$vpnNetCount (after UP)")
+                    Log.d(TAG, "connect: VPN networks count=$vpnNetCount (after UP)")
+
+                    // ✅ تحقق بعد 500ms من establish()
+                    scope.launch {
+                        delay(500L)
+                        val after = countVpnNetworks()
+                        VpnLogger.log(TAG, "connect: VPN networks count=$after (after 500ms)")
+                        Log.d(TAG, "connect: VPN networks count=$after (after 500ms)")
+                        if (after == 0) {
+                            VpnLogger.error(
+                                TAG,
+                                "connect: WARNING — 0 VPN networks after 500ms! establish() likely failed",
+                                null
+                            )
+                            NotificationErrorLogger.log(
+                                this@MyVpnService, "connect/noVpnInterface", null,
+                                "0 VPN networks after 500ms — establish() failed"
+                            )
+                        }
+                    }
                 } catch (e: Throwable) {
                     val elapsed = System.currentTimeMillis() - t0
                     Log.e(TAG, "WireGuard setState(UP) FAILED after ${elapsed}ms", e)
