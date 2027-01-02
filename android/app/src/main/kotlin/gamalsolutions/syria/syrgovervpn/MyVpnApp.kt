@@ -73,7 +73,7 @@ class MyVpnApp : Application() {
         safeInit("VpnHealthMonitor") {
             val nm = networkMonitor ?: NetworkMonitor(this).also { it.start(); networkMonitor = it }
             val hm = VpnHealthMonitor(this, nm)
-            hm.start(30_000L)
+            hm.start(10_000L)
             healthMonitor = hm
             VpnLogger.log(TAG, "VpnHealthMonitor started")
         }
