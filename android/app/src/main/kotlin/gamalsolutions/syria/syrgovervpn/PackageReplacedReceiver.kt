@@ -19,6 +19,7 @@ import com.wireguard.android.backend.Tunnel
  *  - فحص currentTunnelState == UP (وليس isRunning فقط)
  *  - معالجة ForegroundServiceStartNotAllowedException
  *  - التحقق من intent.action
+ *  - ✅ app non-null (بعد `?: return`)
  */
 class PackageReplacedReceiver : BroadcastReceiver() {
 
@@ -37,10 +38,14 @@ class PackageReplacedReceiver : BroadcastReceiver() {
         }
 
         val appContext = context.applicationContext
-        val app = appContext as? MyVpnApp
+        // ✅ app non-null (إذا لم يكن MyVpnApp، نعود)
+        val app = appContext as? MyVpnApp ?: run {
+            Log.w(TAG, "PackageReplacedReceiver: applicationContext is not MyVpnApp — skip")
+            return
+        }
 
         // 1. فحص auto_start
-        if (app?.isAutoStartEnabled() != true) {
+        if (!app.isAutoStartEnabled()) {
             Log.i(TAG, "PackageReplacedReceiver: auto_start disabled — skip")
             return
         }
