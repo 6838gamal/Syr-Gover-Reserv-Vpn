@@ -38,8 +38,8 @@ class MainActivity : FlutterActivity() {
     private var pendingNotifResult: MethodChannel.Result? = null
     private var pendingBatteryResult: MethodChannel.Result? = null
 
-    // ✅ flag لتتبع طلب صلاحية VPN الجاري
     private var permissionRequestInFlight = false
+    private var pendingConfArgs: Map<String, Any>? = null
 
     // ------------------------------------------------------------------
     // Lifecycle
@@ -49,8 +49,15 @@ class MainActivity : FlutterActivity() {
         Log.d(TAG, "MainActivity.onCreate")
         super.onCreate(savedInstanceState)
 
-        // ✅ اطلب إعفاء البطارية تلقائياً مرة واحدة فقط
         maybeAskBatteryOptimizationOnce()
+
+        // ✅ اقرأ الملف من Intent (إذا فُتح من مدير الملفات)
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
     }
 
     override fun onStart() {
@@ -62,7 +69,6 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         Log.d(TAG, "MainActivity.onResume")
 
-        // ✅ إذا كان هناك طلب إعفاء بطارية معلق، أكمله
         if (pendingBatteryResult != null) {
             val nowIgnoring = isIgnoringBatteryOptimizations()
             Log.d(TAG, "onResume: battery optimization check → ignoring=$nowIgnoring")
@@ -70,7 +76,6 @@ class MainActivity : FlutterActivity() {
             pendingBatteryResult = null
         }
 
-        // ✅ لا تعيد pendingPermissionResult إذا كان الطلب لا يزال جارياً
         if (pendingPermissionResult != null && !permissionRequestInFlight) {
             Log.w(TAG, "onResume: releasing stale VPN permission result")
             try { pendingPermissionResult?.success(false) } catch (_: Throwable) {}
@@ -97,7 +102,14 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         Log.d(TAG, "MainActivity.onDestroy — VPN service kept alive")
 
-        // ✅ ألغِ الطلبات المعلقة لتجنب تعليق Flutter
+        // ✅ جدول scheduleAlarm(1s) — إذا النظام قتل MyVpnService، سيعود
+        try {
+            ServiceRestartReceiver.scheduleAlarm(this, 1_000L)
+            Log.d(TAG, "MainActivity.onDestroy: alarm(1s) scheduled (safety net)")
+        } catch (e: Throwable) {
+            Log.w(TAG, "MainActivity.onDestroy: scheduleAlarm failed", e)
+        }
+
         try {
             pendingPermissionResult?.error("DESTROYED", "activity destroyed", null)
             pendingPermissionResult = null
@@ -112,6 +124,145 @@ class MainActivity : FlutterActivity() {
         } catch (_: Throwable) {}
 
         super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------
+    // Intent handling (.conf)
+    // ------------------------------------------------------------------
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+
+        val uri = intent.data ?: return
+        Log.d(TAG, "handleIntent: URI=$uri")
+
+        val fileName = uri.lastPathSegment ?: ""
+        if (!fileName.endsWith(".conf", ignoreCase = true)) {
+            Log.w(TAG, "handleIntent: not a .conf file: $fileName")
+            return
+        }
+
+        try {
+            val content = contentResolver.openInputStream(uri)
+                ?.bufferedReader()
+                ?.use { it.readText() }
+
+            if (content == null) {
+                Log.w(TAG, "handleIntent: content is null")
+                return
+            }
+
+            val args = parseWireGuardConf(content)
+            if (args == null) {
+                Log.w(TAG, "handleIntent: failed to parse .conf")
+                return
+            }
+
+            ConfigPersistence.saveSelectedConfig(this, args)
+            Log.i(TAG, "handleIntent: saved selected config from .conf")
+
+            val prepareIntent = VpnService.prepare(this)
+            if (prepareIntent != null) {
+                Log.w(TAG, "handleIntent: VPN permission missing — opening permission screen")
+                pendingConfArgs = args
+                @Suppress("DEPRECATION")
+                startActivityForResult(prepareIntent, REQUEST_VPN)
+                return
+            }
+
+            try {
+                MyVpnService.start(this, args)
+                Log.i(TAG, "handleIntent: MyVpnService.start dispatched")
+            } catch (e: Throwable) {
+                Log.e(TAG, "handleIntent: MyVpnService.start failed", e)
+                NotificationErrorLogger.log(this, "handleIntent/start", e)
+            }
+        } catch (e: java.io.FileNotFoundException) {
+            Log.e(TAG, "handleIntent: file not found: $uri", e)
+            NotificationErrorLogger.log(this, "handleIntent/fileNotFound", e)
+        } catch (e: SecurityException) {
+            Log.e(TAG, "handleIntent: permission denied: $uri", e)
+            NotificationErrorLogger.log(this, "handleIntent/permissionDenied", e)
+        } catch (e: Throwable) {
+            Log.e(TAG, "handleIntent failed", e)
+            NotificationErrorLogger.log(this, "handleIntent", e)
+        }
+    }
+
+    private fun parseWireGuardConf(content: String): Map<String, Any>? {
+        return try {
+            val args = mutableMapOf<String, Any>()
+            var section = ""
+
+            content.lines().forEach { line ->
+                val trimmed = line.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith(";")) {
+                    return@forEach
+                }
+
+                if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                    section = trimmed.substring(1, trimmed.length - 1).lowercase()
+                    return@forEach
+                }
+
+                val eq = trimmed.indexOf('=')
+                if (eq <= 0) return@forEach
+
+                val key = trimmed.substring(0, eq).trim()
+                val value = trimmed.substring(eq + 1).trim()
+
+                when (section) {
+                    "interface" -> {
+                        when (key.lowercase()) {
+                            "privatekey" -> args["privateKey"] = value
+                            "address" -> args["address"] = value
+                            "dns" -> args["dns"] = value
+                            "mtu" -> args["mtu"] = value.toIntOrNull() ?: 1420
+                        }
+                    }
+                    "peer" -> {
+                        when (key.lowercase()) {
+                            "publickey" -> args["peerPublicKey"] = value
+                            "endpoint" -> args["endpoint"] = value
+                            "allowedips" -> args["allowedIps"] = value
+                            "persistentkeepalive" -> {
+                                args["persistentKeepalive"] = value.toIntOrNull() ?: 21
+                            }
+                        }
+                    }
+                }
+            }
+
+            val required = listOf(
+                "privateKey", "address", "peerPublicKey", "endpoint", "allowedIps"
+            )
+            val missing = required.filter { args[it] == null }
+            if (missing.isNotEmpty()) {
+                Log.w(TAG, "parseWireGuardConf: missing required fields: $missing")
+                return null
+            }
+
+            val privateKey = args["privateKey"] as String
+            val publicKey = args["peerPublicKey"] as String
+
+            if (privateKey.length != 44 || !privateKey.endsWith("=")) {
+                Log.w(TAG, "parseWireGuardConf: invalid privateKey (length=${privateKey.length})")
+                return null
+            }
+            if (publicKey.length != 44 || !publicKey.endsWith("=")) {
+                Log.w(TAG, "parseWireGuardConf: invalid publicKey (length=${publicKey.length})")
+                return null
+            }
+
+            args["configName"] = "conf_file"
+
+            Log.d(TAG, "parseWireGuardConf: parsed successfully, keys=${args.keys}")
+            args
+        } catch (e: Throwable) {
+            Log.e(TAG, "parseWireGuardConf failed", e)
+            NotificationErrorLogger.log(this, "parseWireGuardConf", e)
+            null
+        }
     }
 
     // ------------------------------------------------------------------
@@ -357,6 +508,18 @@ class MainActivity : FlutterActivity() {
             permissionRequestInFlight = false
             val granted = resultCode == Activity.RESULT_OK
             Log.d(TAG, "VPN permission result: granted=$granted")
+
+            if (granted && pendingConfArgs != null) {
+                try {
+                    MyVpnService.start(this, pendingConfArgs!!)
+                    Log.i(TAG, "onActivityResult: MyVpnService.start dispatched (from .conf)")
+                } catch (e: Throwable) {
+                    Log.e(TAG, "onActivityResult: start failed", e)
+                    NotificationErrorLogger.log(this, "onActivityResult/start", e)
+                }
+                pendingConfArgs = null
+            }
+
             if (!granted) {
                 NotificationErrorLogger.log(
                     this, "onActivityResult/REQUEST_VPN", null, "VPN permission denied"
@@ -365,7 +528,6 @@ class MainActivity : FlutterActivity() {
             pendingPermissionResult?.success(granted)
             pendingPermissionResult = null
         }
-        // ✅ لا شيء لـ REQUEST_BATTERY_OPT — نتحقق في onResume
     }
 
     override fun onRequestPermissionsResult(
@@ -456,7 +618,6 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // ✅ ابدأ الخدمة أولاً
         try {
             MyVpnService.start(this, args)
             result.success(null)
@@ -468,7 +629,6 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        // ✅ بعد بدء الخدمة، افتح الإعدادات (اختياري)
         if (!isIgnoringBatteryOptimizations() && AppLifecycle.isForeground) {
             try {
                 startActivity(
