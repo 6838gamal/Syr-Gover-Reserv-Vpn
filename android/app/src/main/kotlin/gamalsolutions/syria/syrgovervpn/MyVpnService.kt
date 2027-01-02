@@ -83,10 +83,10 @@ class MyVpnService : VpnService() {
         private const val MAX_AUTO_RECONNECT = 3
         private const val KICK_MIN_INTERVAL_MS = 2_000L
         private const val WAKELOCK_TIMEOUT_MS = 10 * 60 * 1000L
-        private const val SAFETY_NET_INTERVAL_MS = 5 * 60 * 1000L
+        private const val SAFETY_NET_INTERVAL_MS = 2 * 60 * 1000L
 
         // ✅ Heartbeat: كل دقيقة
-        private const val HEARTBEAT_INTERVAL_MS = 60_000L
+        private const val HEARTBEAT_INTERVAL_MS = 30_000L
         private const val HEARTBEAT_REQ_CODE = 9999
 
         @Volatile
