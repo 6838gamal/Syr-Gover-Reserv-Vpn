@@ -47,7 +47,6 @@ object NotificationErrorLogger {
         val msg = sanitize(rawMsg)
         Log.e(TAG, msg, error)
 
-        // ✅ كتابة غير متزامنة لتجنب I/O blocking
         try {
             val app = context.applicationContext as? MyVpnApp
             val ioScope = app?.ioScope
@@ -86,8 +85,9 @@ class MyVpnService : VpnService() {
 
     companion object {
         private const val TAG = "VPN_TAG"
-        private const val CHANNEL_ID = "vpn_channel_v2"
-        private const val NOTIF_ID = 1001
+        // ✅ موحّد مع VpnNotificationHelper
+        private const val CHANNEL_ID = VpnNotificationHelper.CHANNEL_ID
+        private const val NOTIF_ID = VpnNotificationHelper.NOTIF_ID
 
         private const val ACTION_CONNECT = "connect"
         private const val ACTION_DISCONNECT = "disconnect"
@@ -102,16 +102,13 @@ class MyVpnService : VpnService() {
         private const val WAKELOCK_TIMEOUT_MS = 10 * 60 * 1000L
         private const val SAFETY_NET_INTERVAL_MS = 2 * 60 * 1000L
 
-        // Heartbeat: كل 30 ثانية
         private const val HEARTBEAT_INTERVAL_MS = 30_000L
         private const val HEARTBEAT_REQ_CODE = 9999
 
-        // ✅ ثوابت جديدة للتحقق من establish() والفحص عبر النفق
         private const val TUNNEL_PROBE_TIMEOUT_MS = 3000
         private const val ESTABLISH_WAIT_MS = 2000
         private const val ESTABLISH_POLL_INTERVAL_MS = 100L
 
-        // ✅ DNS احتياطي متعدد
         private const val DEFAULT_DNS = "1.1.1.1, 8.8.8.8"
 
         @Volatile
@@ -173,16 +170,9 @@ class MyVpnService : VpnService() {
                 }
             }
             try {
+                // ✅ دائماً startForegroundService (MyVpnService هو foreground)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    if (AppLifecycle.isForeground) {
-                        Log.d(TAG, "startService (app in foreground)")
-                        VpnLogger.log(TAG, "startService (app in foreground)")
-                        ctx.startService(i)
-                    } else {
-                        Log.d(TAG, "startForegroundService (app in background)")
-                        VpnLogger.log(TAG, "startForegroundService (app in background)")
-                        ctx.startForegroundService(i)
-                    }
+                    ctx.startForegroundService(i)
                 } else {
                     ctx.startService(i)
                 }
@@ -242,7 +232,6 @@ class MyVpnService : VpnService() {
 
             val svc = instance
             if (svc != null) {
-                // ✅ تحقق من isDestroying قبل launch
                 if (svc.isDestroying) {
                     VpnLogger.log(TAG, "kick: service destroying — skip reconnect")
                     return false
@@ -264,7 +253,6 @@ class MyVpnService : VpnService() {
             Log.w(TAG, "kick called but service not running — attempting restart")
             VpnLogger.log(TAG, "kick called but service not running — attempting restart")
 
-            // ✅ استخدام AlarmManager بدلاً من startForegroundService المباشر
             val ctx = appContext
             if (ctx != null) {
                 return try {
@@ -292,7 +280,6 @@ class MyVpnService : VpnService() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var safetyNetJob: Job? = null
 
-    // ✅ AtomicBoolean بدلاً من @Volatile
     private val isConnecting = AtomicBoolean(false)
 
     @Volatile private var isDestroying = false
@@ -418,7 +405,6 @@ class MyVpnService : VpnService() {
         }
     }
 
-    // ✅ تحقق من وجود واجهة VPN في النظام
     private fun countVpnNetworks(): Int {
         return try {
             val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -431,7 +417,6 @@ class MyVpnService : VpnService() {
         }
     }
 
-    // ✅ انتظار ظهور واجهة VPN بعد setState(UP)
     private fun waitForVpnInterface(): Int {
         val deadline = SystemClock.elapsedRealtime() + ESTABLISH_WAIT_MS
         var count = 0
@@ -448,7 +433,6 @@ class MyVpnService : VpnService() {
         return count
     }
 
-    // ✅ فحص الاتصال عبر النفق فعلياً
     private fun probeThroughTunnel(): Boolean {
         return try {
             val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -461,7 +445,6 @@ class MyVpnService : VpnService() {
                 return false
             }
 
-            // جرّب عدة خوادم DNS عبر النفق
             val targets = listOf(
                 "1.1.1.1" to 53,
                 "8.8.8.8" to 53,
@@ -489,7 +472,6 @@ class MyVpnService : VpnService() {
         }
     }
 
-    // ✅ MTU ديناميكي حسب نوع الشبكة
     private fun resolveMtu(args: Map<String, Any>): Int {
         val explicit = when (val v = args["mtu"]) {
             is Int -> v
@@ -578,7 +560,6 @@ class MyVpnService : VpnService() {
         NotificationErrorLogger.log(this, "onTaskRemoved", null, "app removed from recents")
 
         try {
-            // ✅ 1000ms بدلاً من 0
             ServiceRestartReceiver.scheduleAlarm(this, 1_000L)
             Log.d(TAG, "onTaskRemoved: alarm(1s) scheduled as safety net")
             VpnLogger.log(TAG, "onTaskRemoved: alarm(1s) scheduled")
@@ -607,6 +588,8 @@ class MyVpnService : VpnService() {
 
         isRevoked = true
         isManualStop = true
+
+        try { (application as? MyVpnApp)?.recordStopReason("revoked") } catch (_: Throwable) {}
 
         try { VpnStateBus.emit("error", "تم سحب صلاحية VPN") } catch (_: Throwable) {}
 
@@ -652,7 +635,6 @@ class MyVpnService : VpnService() {
 
         val wasConnected = lastArgs != null || currentTunnelState == Tunnel.State.UP
 
-        // ✅ إغلاق النفق مع retry
         try {
             tunnel?.let { t ->
                 val downOk = runCatching {
@@ -692,7 +674,6 @@ class MyVpnService : VpnService() {
         releaseWakeLock()
         scope.cancel()
 
-        // ✅ إغلاق backend بشكل نظيف
         try { backend = null } catch (_: Throwable) {}
         tunnel = null
         instance = null
@@ -879,6 +860,7 @@ class MyVpnService : VpnService() {
         Log.d(TAG, "handling disconnect")
         VpnLogger.log(TAG, "handling disconnect")
         isManualStop = true
+        try { (application as? MyVpnApp)?.recordStopReason("manual_stop") } catch (_: Throwable) {}
         try { VpnStateBus.emit("disconnecting", null) } catch (_: Throwable) {}
         scope.launch {
             try {
@@ -905,9 +887,6 @@ class MyVpnService : VpnService() {
         }
     }
 
-    // ==================================================================
-    // connect() — النسخة المعدّلة بالكامل
-    // ==================================================================
     private fun connect(args: Map<String, Any>) {
         if (isDestroying) {
             Log.w(TAG, "connect called but service is being destroyed")
@@ -915,7 +894,6 @@ class MyVpnService : VpnService() {
             return
         }
 
-        // ✅ AtomicBoolean
         if (!isConnecting.compareAndSet(false, true)) {
             Log.w(TAG, "connect already in progress — ignored")
             VpnLogger.log(TAG, "connect already in progress — ignored")
@@ -923,7 +901,6 @@ class MyVpnService : VpnService() {
         }
 
         try {
-            // --- إغلاق النفق القديم بأمان مع retry ---
             tunnel?.let { old ->
                 try {
                     backend?.setState(old, Tunnel.State.DOWN, null)
@@ -955,7 +932,6 @@ class MyVpnService : VpnService() {
                 try { VpnStateBus.emit("connecting", null, currentConfigName) } catch (_: Throwable) {}
                 updateNotification("جارٍ الاتصال بـ $currentConfigName...")
 
-                // --- التحقق من الصلاحية ---
                 Log.d(TAG, "checking VPN permission via prepare()")
                 if (prepare(this@MyVpnService) != null) {
                     Log.e(TAG, "prepare() returned non-null → permission missing")
@@ -969,7 +945,6 @@ class MyVpnService : VpnService() {
                     return@launch
                 }
 
-                // --- حفظ الإعدادات ---
                 try {
                     ConfigPersistence.saveLastConfig(this@MyVpnService, args)
                     VpnLogger.log(TAG, "connect: saved config to persistence")
@@ -978,7 +953,6 @@ class MyVpnService : VpnService() {
                     NotificationErrorLogger.log(this@MyVpnService, "connect/saveLastConfig", e)
                 }
 
-                // --- بناء Config ---
                 Log.d(TAG, "building wireguard config")
                 val cfg = try {
                     buildConfig(args)
@@ -994,7 +968,6 @@ class MyVpnService : VpnService() {
                     return@launch
                 }
 
-                // --- إنشاء Backend ---
                 if (backend == null) {
                     Log.d(TAG, "creating GoBackend")
                     VpnLogger.log(TAG, "connect: creating GoBackend")
@@ -1004,7 +977,6 @@ class MyVpnService : VpnService() {
                 val t = WgTunnel(currentConfigName ?: "VPN Config")
                 tunnel = t
 
-                // --- رفع النفق ---
                 Log.d(TAG, "calling setState(UP)")
                 val t0 = System.currentTimeMillis()
                 try {
@@ -1017,7 +989,6 @@ class MyVpnService : VpnService() {
                     try { VpnStateBus.emit("connected", null, currentConfigName) } catch (_: Throwable) {}
                     updateNotification("متصل — $currentConfigName")
 
-                    // ✅ التحقق الإلزامي من establish()
                     val vpnIfCount = waitForVpnInterface()
                     VpnLogger.log(TAG, "connect: VPN networks count=$vpnIfCount (after establish wait)")
                     Log.d(TAG, "connect: VPN networks count=$vpnIfCount (after establish wait)")
@@ -1051,7 +1022,6 @@ class MyVpnService : VpnService() {
                         return@launch
                     }
 
-                    // ✅ فحص الاتصال عبر النفق فعلياً
                     scope.launch {
                         delay(800L)
                         val tunnelOk = probeThroughTunnel()
@@ -1077,7 +1047,6 @@ class MyVpnService : VpnService() {
                         }
                     }
 
-                    // ✅ مراقبة إضافية بعد 2 ثانية
                     scope.launch {
                         delay(2000L)
                         val after = countVpnNetworks()
@@ -1122,7 +1091,6 @@ class MyVpnService : VpnService() {
                 lastArgs = null
                 currentConfigName = null
             } finally {
-                // ✅ تحرير AtomicBoolean
                 isConnecting.set(false)
             }
         }
@@ -1161,9 +1129,6 @@ class MyVpnService : VpnService() {
 
     internal fun hasLastArgs(): Boolean = lastArgs != null
 
-    // ==================================================================
-    // buildConfig() — النسخة المعدّلة
-    // ==================================================================
     private fun buildConfig(args: Map<String, Any>): Config {
         Log.d(TAG, "بناء إعدادات WireGuard...")
         VpnLogger.log(TAG, "buildConfig: building WireGuard config")
@@ -1179,7 +1144,6 @@ class MyVpnService : VpnService() {
         val peerPublicKey = req("peerPublicKey")
         val endpoint = req("endpoint")
 
-        // ✅ التحقق من صيغة endpoint
         require(endpoint.contains(":")) {
             "endpoint must be in host:port format, got: $endpoint"
         }
@@ -1191,11 +1155,9 @@ class MyVpnService : VpnService() {
             "endpoint port invalid: ${parts.getOrNull(1)}"
         }
 
-        // ✅ DNS متعدد احتياطي
         val dns = (args["dns"] as? String)?.trim().takeUnless { it.isNullOrEmpty() }
             ?: DEFAULT_DNS
 
-        // ✅ الاحتفاظ بـ IPv6 (لا تحذفه بصمت)
         val allowedIpsRaw = req("allowedIps")
         val allowedIpsList = allowedIpsRaw
             .split(',')
@@ -1208,7 +1170,6 @@ class MyVpnService : VpnService() {
 
         val allowedIps = allowedIpsList.joinToString(", ")
 
-        // ✅ MTU ديناميكي
         val mtu = resolveMtu(args)
 
         val keepalive: Int = when (val v = args["persistentKeepalive"]) {
