@@ -9,18 +9,20 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import com.wireguard.android.backend.Tunnel
 
 /**
  * JobService يفحص دورياً إن كانت خدمة VPN تعمل، ويعيد تشغيلها إن لم تكن.
  *
- * ✅ تم الإصلاح:
- *  - استخدام setMinimumLatency بدلاً من setPeriodic + setOverrideDeadline
- *    (لأن النظام يمنع الجمع بينهما ويُطلق IllegalArgumentException)
- *  - إعادة الجدولة الذاتية في نهاية onStartJob لضمان التكرار كل 15 دقيقة
- *
- * يُفعّل من:
- *  - MyVpnApp.ensureWatchdogScheduled()
- *  - BackgroundBootstrap.scheduleJobWatchdog() في Dart
+ * ✅ الإصلاحات:
+ *  - setMinimumLatency + setOverrideDeadline (one-shot) بدلاً من setPeriodic
+ *  - إعادة الجدولة الذاتية في نهاية onStartJob
+ *  - fallback إلى AlarmManager إذا فشل js.schedule
+ *  - التحقق من currentTunnelState == UP (وليس isRunning فقط)
+ *  - التحقق من lastStopReason (عدم إعادة التشغيل بعد إيقاف يدوي)
+ *  - معالجة ForegroundServiceStartNotAllowedException
+ *  - recordStartAttempt قبل startForegroundService
+ *  - scheduleAlarm بالميلي ثانية (5_000L)
  */
 class BootJobService : JobService() {
 
@@ -30,9 +32,10 @@ class BootJobService : JobService() {
 
         // ✅ الحد الأدنى المسموح من JobScheduler
         private const val PERIOD_MS = 15 * 60 * 1000L          // 15 دقيقة
+        private const val OVERRIDE_DEADLINE_MS = 20 * 60 * 1000L // 20 دقيقة
 
         /**
-         * جدولة المراقب (one-shot مع latency).
+         * جدولة المراقب (one-shot مع latency + deadline).
          * آمنة للاستدعاء عدة مرات (تتحقق من وجود Job مجدول مسبقاً).
          */
         fun schedule(context: Context) {
@@ -54,20 +57,32 @@ class BootJobService : JobService() {
 
                 val component = ComponentName(appContext, BootJobService::class.java)
 
-                // ✅ one-shot مع minimumLatency (لا setPeriodic ولا setOverrideDeadline)
+                // ✅ one-shot مع minimumLatency + overrideDeadline
                 val info = JobInfo.Builder(JOB_ID, component)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     .setPersisted(true)
                     .setMinimumLatency(PERIOD_MS)
+                    .setOverrideDeadline(OVERRIDE_DEADLINE_MS)
                     .build()
 
                 val result = js.schedule(info)
                 Log.d(TAG, "BootJobService.schedule result=$result")
                 try { VpnLogger.log(TAG, "BootJobService.schedule result=$result") } catch (_: Throwable) {}
+
+                if (result != JobScheduler.RESULT_SUCCESS) {
+                    Log.w(TAG, "BootJobService.schedule failed — falling back to alarm")
+                    try {
+                        ServiceRestartReceiver.scheduleAlarm(appContext, PERIOD_MS)
+                    } catch (_: Throwable) {}
+                }
             } catch (e: Throwable) {
                 Log.e(TAG, "BootJobService.schedule failed", e)
                 try { VpnLogger.error(TAG, "BootJobService.schedule failed", e) } catch (_: Throwable) {}
                 NotificationErrorLogger.log(context, "BootJobService/schedule", e)
+                // ✅ fallback: جدولة alarm
+                try {
+                    ServiceRestartReceiver.scheduleAlarm(context, PERIOD_MS)
+                } catch (_: Throwable) {}
             }
         }
 
@@ -87,10 +102,17 @@ class BootJobService : JobService() {
 
         /**
          * إجبار تنفيذ فوري (يتجاوز الجدولة).
-         * ✅ one-shot بدون periodic — آمن.
          */
         fun scheduleNow(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
+
+            // ✅ تحقق من auto_start
+            val app = context.applicationContext as? MyVpnApp
+            if (app?.isAutoStartEnabled() != true) {
+                Log.d(TAG, "BootJobService.scheduleNow: auto_start disabled — skip")
+                return
+            }
+
             try {
                 val appContext = context.applicationContext
                 val js = appContext.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
@@ -102,8 +124,8 @@ class BootJobService : JobService() {
                     .setMinimumLatency(5_000L)   // ~5 ثوانٍ
                     .build()
 
-                js.schedule(info)
-                Log.d(TAG, "BootJobService.scheduleNow: job scheduled for ~5s")
+                val result = js.schedule(info)
+                Log.d(TAG, "BootJobService.scheduleNow: result=$result")
             } catch (e: Throwable) {
                 Log.w(TAG, "BootJobService.scheduleNow failed", e)
             }
@@ -117,34 +139,48 @@ class BootJobService : JobService() {
         try {
             val app = applicationContext as? MyVpnApp
 
-            // فحص auto_start
+            // 1. فحص auto_start
             if (app?.isAutoStartEnabled() != true) {
                 Log.i(TAG, "BootJobService: auto_start disabled — skip")
                 rescheduleNextCycle()
-                jobFinished(params, false)
+                if (params != null) jobFinished(params, false)
                 return false
             }
 
-            // الخدمة تعمل بالفعل؟ لا داعي
-            if (MyVpnService.isRunning) {
-                Log.i(TAG, "BootJobService: VPN already running — skip")
+            // 2. ✅ فحص آخر سبب إيقاف (عدم إعادة التشغيل بعد إيقاف يدوي)
+            val lastStopReason = app.getLastStopReason()
+            val wasManualStop = lastStopReason == "manual_stop" || lastStopReason == "revoked"
+            if (wasManualStop) {
+                Log.i(TAG, "BootJobService: manual stop ($lastStopReason) — skip")
                 rescheduleNextCycle()
-                jobFinished(params, false)
+                if (params != null) jobFinished(params, false)
                 return false
             }
 
-            // إعدادات محفوظة؟
+            // 3. ✅ الخدمة تعمل والنفق UP؟ لا داعي
+            val isVpnActuallyUp = try {
+                MyVpnService.isRunning && MyVpnService.currentTunnelState == Tunnel.State.UP
+            } catch (_: Throwable) { false }
+
+            if (isVpnActuallyUp) {
+                Log.i(TAG, "BootJobService: VPN already UP — skip")
+                rescheduleNextCycle()
+                if (params != null) jobFinished(params, false)
+                return false
+            }
+
+            // 4. إعدادات محفوظة؟
             val hasConfig = try {
                 ConfigPersistence.loadLastConfig(this) != null
             } catch (_: Throwable) { false }
             if (!hasConfig) {
                 Log.i(TAG, "BootJobService: no saved config — skip")
                 rescheduleNextCycle()
-                jobFinished(params, false)
+                if (params != null) jobFinished(params, false)
                 return false
             }
 
-            // صلاحية VPN؟
+            // 5. صلاحية VPN؟
             if (android.net.VpnService.prepare(this) != null) {
                 Log.w(TAG, "BootJobService: VPN permission missing — skip")
                 NotificationErrorLogger.log(
@@ -152,27 +188,36 @@ class BootJobService : JobService() {
                     "prepare() returned non-null"
                 )
                 rescheduleNextCycle()
-                jobFinished(params, false)
+                if (params != null) jobFinished(params, false)
                 return false
             }
 
-            // شغّل الخدمة
+            // 6. شغّل الخدمة
             val svc = Intent(this, MyVpnService::class.java).apply {
                 action = MyVpnService.ACTION_START
             }
+
+            // ✅ سجّل المحاولة قبل startForegroundService
+            app.recordStartAttempt()
+
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(svc)
                 } else {
                     startService(svc)
                 }
-                app?.recordStartAttempt()
                 Log.i(TAG, "BootJobService: VPN service started")
+            } catch (e: android.app.ForegroundServiceStartNotAllowedException) {
+                Log.e(TAG, "BootJobService: startForegroundService not allowed", e)
+                NotificationErrorLogger.log(this, "BootJobService/startNotAllowed", e)
+                try {
+                    ServiceRestartReceiver.scheduleAlarm(this, 5_000L)
+                } catch (_: Throwable) {}
             } catch (e: Throwable) {
                 Log.e(TAG, "BootJobService: start service failed", e)
                 NotificationErrorLogger.log(this, "BootJobService/startService", e)
                 try {
-                    ServiceRestartReceiver.scheduleAlarm(this, 5)
+                    ServiceRestartReceiver.scheduleAlarm(this, 5_000L)
                 } catch (_: Throwable) {}
             }
         } catch (e: Throwable) {
@@ -180,9 +225,11 @@ class BootJobService : JobService() {
             NotificationErrorLogger.log(this, "BootJobService/onStartJob", e)
         }
 
-        // ✅ إعادة جدولة للدورة القادمة (one-shot لا يتكرر تلقائياً)
+        // ✅ إعادة جدولة للدورة القادمة
         rescheduleNextCycle()
-        jobFinished(params, false)
+        if (params != null) {
+            jobFinished(params, false)
+        }
         return false
     }
 
@@ -192,9 +239,7 @@ class BootJobService : JobService() {
     }
 
     /**
-     * ✅ إعادة جدولة للدورة القادمة.
-     * ملاحظة: نستخدم js.cancel ثم js.schedule مباشرةً لأن schedule()
-     * العادية ترى المهمة الحالية pending أثناء التنفيذ.
+     * ✅ إعادة جدولة للدورة القادمة مع fallback إلى AlarmManager.
      */
     private fun rescheduleNextCycle() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
@@ -207,13 +252,24 @@ class BootJobService : JobService() {
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)
                 .setMinimumLatency(PERIOD_MS)
+                .setOverrideDeadline(OVERRIDE_DEADLINE_MS)
                 .build()
-            js.schedule(info)
-            Log.d(TAG, "BootJobService: rescheduled next cycle OK")
-            try { VpnLogger.log(TAG, "BootJobService: rescheduled next cycle OK") } catch (_: Throwable) {}
+            val result = js.schedule(info)
+            Log.d(TAG, "BootJobService: rescheduled next cycle result=$result")
+            try { VpnLogger.log(TAG, "BootJobService: rescheduled next cycle result=$result") } catch (_: Throwable) {}
+
+            if (result != JobScheduler.RESULT_SUCCESS) {
+                Log.w(TAG, "BootJobService: reschedule failed (result=$result) — falling back to alarm")
+                try {
+                    ServiceRestartReceiver.scheduleAlarm(this, PERIOD_MS)
+                } catch (_: Throwable) {}
+            }
         } catch (e: Throwable) {
             Log.e(TAG, "BootJobService: reschedule failed", e)
             try { VpnLogger.error(TAG, "BootJobService: reschedule failed", e) } catch (_: Throwable) {}
+            try {
+                ServiceRestartReceiver.scheduleAlarm(this, PERIOD_MS)
+            } catch (_: Throwable) {}
         }
     }
 }
