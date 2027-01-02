@@ -20,6 +20,10 @@ class ServiceRestartReceiver : BroadcastReceiver() {
         private const val REQ_CODE = 2001
         private const val JOB_ID = 2002
 
+        /**
+         * ✅ التوقيع: delayMs بالميلي ثانية (وليس دقائق)
+         *    هذا يتوافق مع كل الاستدعاءات في MyVpnService و MyVpnApp.
+         */
         fun scheduleAlarm(context: Context, delayMs: Long) {
             val appContext = context.applicationContext
             val am = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -100,8 +104,7 @@ class ServiceRestartReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        // ✅ أعد تسمية المتغير المحلي إلى intentAction لتجنب الخلط
-        val intentAction = intent.action
+        val intentAction = intent.action  // ✅ أعد تسمية المتغير المحلي
         Log.i(TAG, "ServiceRestartReceiver fired: action=$intentAction")
 
         if (intentAction != ACTION) {
@@ -137,6 +140,12 @@ class ServiceRestartReceiver : BroadcastReceiver() {
                 "isRunning=${MyVpnService.isRunning} " +
                 "instance=${MyVpnService.getInstance() != null}"
         )
+
+        // ✅ إذا VPN لا يزال UP، لا تفعل شيئاً (idempotent)
+        if (wasConnected) {
+            Log.i(TAG, "ServiceRestartReceiver: VPN still UP — skip (idempotent)")
+            return
+        }
 
         val shouldRestart = hasConfig && !wasManualStop && (wasConnected || autoStart == true)
 
