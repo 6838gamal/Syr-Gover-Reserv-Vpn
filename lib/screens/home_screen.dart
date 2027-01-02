@@ -99,6 +99,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
         _loading = false;
       });
+
+      // ✅ احفظ selectedConfig تلقائيًا (حتى لو اختير تلقائيًا)
+      if (_selected != null) {
+        try {
+          await ctrl.bridge.saveSelectedConfig(_selected!);
+        } catch (_) {}
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() => _loading = false);
