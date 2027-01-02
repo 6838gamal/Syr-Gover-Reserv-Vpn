@@ -20,10 +20,6 @@ class ServiceRestartReceiver : BroadcastReceiver() {
         private const val REQ_CODE = 2001
         private const val JOB_ID = 2002
 
-        /**
-         * ✅ التوقيع الجديد: delayMs بالميلي ثانية (وليس دقائق)
-         *    هذا يتوافق مع كل الاستدعاءات في MyVpnService و MyVpnApp.
-         */
         fun scheduleAlarm(context: Context, delayMs: Long) {
             val appContext = context.applicationContext
             val am = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -94,9 +90,8 @@ class ServiceRestartReceiver : BroadcastReceiver() {
         }
 
         private fun pendingIntent(context: Context): PendingIntent {
-            val intent = Intent(context, ServiceRestartReceiver::class.java).apply {
-                action = ACTION
-            }
+            val intent = Intent(context, ServiceRestartReceiver::class.java)
+            intent.action = ACTION  // ✅ بدلاً من apply { action = ... }
             return PendingIntent.getBroadcast(
                 context, REQ_CODE, intent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -105,12 +100,12 @@ class ServiceRestartReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        val action = intent.action
-        Log.i(TAG, "ServiceRestartReceiver fired: action=$action")
+        // ✅ أعد تسمية المتغير المحلي إلى intentAction لتجنب الخلط
+        val intentAction = intent.action
+        Log.i(TAG, "ServiceRestartReceiver fired: action=$intentAction")
 
-        // ✅ تحقق من action
-        if (action != ACTION) {
-            Log.w(TAG, "unexpected action: $action — ignoring")
+        if (intentAction != ACTION) {
+            Log.w(TAG, "unexpected action: $intentAction — ignoring")
             return
         }
 
@@ -125,12 +120,10 @@ class ServiceRestartReceiver : BroadcastReceiver() {
             false
         }
 
-        // ✅ تحقق دقيق من حالة الاتصال
         val wasConnected = try {
             MyVpnService.isRunning && MyVpnService.currentTunnelState == Tunnel.State.UP
         } catch (_: Throwable) { false }
 
-        // ✅ تحقق من سبب الإيقاف الأخير
         val lastStopReason = app?.getLastStopReason()
         val wasManualStop = lastStopReason == "manual_stop" || lastStopReason == "revoked"
 
@@ -145,7 +138,6 @@ class ServiceRestartReceiver : BroadcastReceiver() {
                 "instance=${MyVpnService.getInstance() != null}"
         )
 
-        // ✅ لا تعيد التشغيل إذا كان المستخدم أوقف يدوياً
         val shouldRestart = hasConfig && !wasManualStop && (wasConnected || autoStart == true)
 
         if (!shouldRestart) {
@@ -173,9 +165,9 @@ class ServiceRestartReceiver : BroadcastReceiver() {
                 "instance=${MyVpnService.getInstance() != null}"
         )
 
-        val svc = Intent(appContext, MyVpnService::class.java).apply {
-            action = MyVpnService.ACTION_START
-        }
+        // ✅ استخدم Intent مباشرة بدلاً من apply
+        val svc = Intent(appContext, MyVpnService::class.java)
+        svc.action = MyVpnService.ACTION_START
 
         // ✅ سجّل المحاولة قبل startForegroundService
         app?.recordStartAttempt()
