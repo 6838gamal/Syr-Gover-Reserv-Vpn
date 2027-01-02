@@ -14,6 +14,7 @@ import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.wireguard.android.backend.Tunnel
 
 class BootReceiver : BroadcastReceiver() {
 
@@ -21,7 +22,7 @@ class BootReceiver : BroadcastReceiver() {
         private const val TAG = "VPN_TAG"
         private const val AUTOSTART_CHANNEL_ID = "autostart_channel"
         private const val AUTOSTART_NOTIF_ID = 2001
-        private const val BOOT_STARTUP_DELAY_MS = 5_000L
+        private const val BOOT_STARTUP_DELAY_MS = 3_000L  // ✅ 3 ثوانٍ بدلاً من 5
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -71,6 +72,15 @@ class BootReceiver : BroadcastReceiver() {
             try { Thread.sleep(BOOT_STARTUP_DELAY_MS) } catch (_: InterruptedException) {}
         }
 
+        // ✅ فحص lastStopReason (عدم إعادة التشغيل بعد إيقاف يدوي)
+        val lastStopReason = (context.applicationContext as? MyVpnApp)?.getLastStopReason()
+        val wasManualStop = lastStopReason == "manual_stop" || lastStopReason == "revoked"
+        if (wasManualStop) {
+            Log.i(TAG, "BootReceiver: skip — manual stop ($lastStopReason)")
+            VpnLogger.log(TAG, "BootReceiver: skip — manual stop ($lastStopReason)")
+            return
+        }
+
         val currentState = try {
             VpnStateBus.snapshot()["state"] as? String
         } catch (e: Throwable) {
@@ -85,8 +95,16 @@ class BootReceiver : BroadcastReceiver() {
         }
 
         if (isVpnActive(context)) {
-            Log.i(TAG, "VPN نشط على مستوى النظام (Always-On) — لا حاجة")
+            Log.i(TAG, "VPN نشط على مستوى النظام — لا حاجة")
             VpnLogger.log(TAG, "BootReceiver: skip — system-level VPN active (Always-On)")
+            // ✅ تحقق إذا كان VPN تطبيقنا
+            val myVpnActive = try {
+                MyVpnService.isRunning && MyVpnService.currentTunnelState == Tunnel.State.UP
+            } catch (_: Throwable) { false }
+            if (!myVpnActive) {
+                Log.w(TAG, "VPN آخر نشط — VPN تطبيقنا لم يبدأ")
+                VpnLogger.log(TAG, "BootReceiver: another VPN is active — our VPN not started")
+            }
             return
         }
 
@@ -139,12 +157,15 @@ class BootReceiver : BroadcastReceiver() {
 
         Log.i(TAG, "بدء VPN تلقائياً")
         VpnLogger.log(TAG, "BootReceiver: starting VPN service (auto-start)")
+
+        // ✅ سجّل المحاولة قبل start
+        (context.applicationContext as? MyVpnApp)?.recordStartAttempt()
+
         try {
             MyVpnService.start(context, config)
             Log.i(TAG, "MyVpnService.start dispatched OK")
             VpnLogger.log(TAG, "BootReceiver: MyVpnService.start dispatched OK")
             VpnLogger.state("IDLE", "START_REQUESTED", "BootReceiver/autostart")
-            (context.applicationContext as? MyVpnApp)?.recordStartAttempt()
         } catch (e: android.app.ForegroundServiceStartNotAllowedException) {
             Log.e(TAG, "ForegroundServiceStartNotAllowedException", e)
             VpnLogger.error(TAG, "BootReceiver: FGS start not allowed on Android 12+", e)
@@ -160,7 +181,8 @@ class BootReceiver : BroadcastReceiver() {
             NotificationErrorLogger.log(context, "BootReceiver/start", e)
 
             try {
-                ServiceRestartReceiver.scheduleAlarm(context, 2)
+                // ✅ 120_000L (2 دقيقة) بدلاً من 2
+                ServiceRestartReceiver.scheduleAlarm(context, 120_000L)
                 ServiceRestartReceiver.scheduleJob(context, 120_000L)
                 Log.i(TAG, "BootReceiver: scheduled restart fallback in 2min")
                 VpnLogger.log(TAG, "BootReceiver: scheduled restart fallback in 2min")
@@ -190,7 +212,7 @@ class BootReceiver : BroadcastReceiver() {
             val ch = NotificationChannel(
                 AUTOSTART_CHANNEL_ID,
                 "Auto-start",
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_LOW  // ✅ LOW بدلاً من DEFAULT
             ).apply {
                 description = "إشعارات عند فشل التشغيل التلقائي لـ VPN"
             }
@@ -220,7 +242,7 @@ class BootReceiver : BroadcastReceiver() {
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setSmallIcon(R.drawable.ic_notification)  // ✅ أيقونة التطبيق
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
