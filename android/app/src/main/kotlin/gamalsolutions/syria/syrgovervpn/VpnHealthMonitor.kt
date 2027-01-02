@@ -9,16 +9,6 @@ import kotlinx.coroutines.*
 import java.net.InetSocketAddress
 import java.net.Socket
 
-/**
- * مراقب دوري (كل 30 ثانية) يتحقق من:
- * - هل الخدمة حية؟ (MyVpnService.isRunning)
- * - هل النفق في حالة UP؟ (MyVpnService.currentTunnelState)
- * - هل هناك اتصال إنترنت؟ (عبر الشبكة الحقيقية، ليس عبر النفق)
- * - مدة التشغيل (uptime)
- *
- * ✅ إصلاح: عند tunnel=DOWN && running=true && lastArgs != null
- *    نُطلق reconnect() (مع throttle 30s) لإعادة الاتصال تلقائيًا.
- */
 class VpnHealthMonitor(
     private val context: Context,
     private val networkMonitor: NetworkMonitor
@@ -35,7 +25,6 @@ class VpnHealthMonitor(
     private var consecutiveConnectivityFails = 0
     private val maxConnectivityFails = 3
 
-    // ✅ جديد: throttle لإعادة الاتصال
     private var lastReconnectAttemptMs: Long = 0
     private val reconnectThrottleMs: Long = 30_000L
 
@@ -95,7 +84,6 @@ class VpnHealthMonitor(
             "PROBE: running=$running tunnel=$tunnelState uptime=$uptimeStr mem=$memInfo"
         )
 
-        // ✅ جديد: كشف النفق الساقط مع خدمة حية → إعادة اتصال
         if (running && tunnelState == "DOWN") {
             maybeReconnect()
             return
@@ -106,16 +94,15 @@ class VpnHealthMonitor(
         }
     }
 
-    // ✅ جديد: إعادة الاتصال عند سقوط النفق
     private fun maybeReconnect() {
+        VpnLogger.log(TAG, "maybeReconnect: called (running=true tunnel=DOWN)")
+
         val svc = MyVpnService.getInstance()
         if (svc == null) {
             VpnLogger.log(TAG, "maybeReconnect: service instance is null — skip")
             return
         }
 
-        // ✅ لا تُعيد الاتصال إذا كانت الخدمة في حالة قطع يدوي/سحب صلاحية
-        //    (نعتمد على isRunning + lastArgs != null كإشارة كافية)
         val hasArgs = try {
             svc.hasLastArgs()
         } catch (_: Throwable) { false }
@@ -143,8 +130,6 @@ class VpnHealthMonitor(
         )
 
         try {
-            // ✅ استخدم reconnect() مباشرة (يعيد الاتصال بـ lastArgs)
-            //    أو kick() (الذي يستدعي reconnect داخليًا)
             svc.reconnect()
         } catch (e: Throwable) {
             VpnLogger.error(TAG, "maybeReconnect: reconnect failed", e)
