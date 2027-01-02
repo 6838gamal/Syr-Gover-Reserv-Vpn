@@ -20,6 +20,9 @@ import com.wireguard.config.Config
 import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicInteger
 
+// ==================================================================
+// NotificationErrorLogger
+// ==================================================================
 object NotificationErrorLogger {
     private const val TAG = "NOTIF_LOG"
     private const val FILE_NAME = "notification_errors.log"
@@ -59,6 +62,9 @@ object NotificationErrorLogger {
     }
 }
 
+// ==================================================================
+// MyVpnService
+// ==================================================================
 class MyVpnService : VpnService() {
 
     companion object {
@@ -387,10 +393,22 @@ class MyVpnService : VpnService() {
                 scope.launch { kick() }
                 START_STICKY
             }
+            // ✅ Always-on: Android يرسل action=android.net.VpnService (وليس null)
+            "android.net.VpnService" -> {
+                Log.i(TAG, "onStartCommand: Always-on (android.net.VpnService) — auto-reconnect")
+                VpnLogger.log(TAG, "onStartCommand: Always-on action — auto-reconnect")
+                try {
+                    startForegroundSafe(buildNotification("جارٍ إعادة الاتصال..."))
+                } catch (_: Throwable) {}
+                attemptAutoReconnect()
+                START_STICKY
+            }
             else -> {
                 Log.w(TAG, "unknown action: ${intent.action}")
                 VpnLogger.log(TAG, "unknown action: ${intent.action}")
-                START_NOT_STICKY
+                // ✅ بدل START_NOT_STICKY: حاول auto-reconnect (أكثر أمانًا)
+                attemptAutoReconnect()
+                START_STICKY
             }
         }
     }
@@ -560,10 +578,11 @@ class MyVpnService : VpnService() {
                 VpnLogger.log(TAG, "onTrimMemory CRITICAL level=$level — freeing memory")
                 NotificationErrorLogger.log(this, "onTrimMemory", null, "critical level=$level")
 
+                // ✅ لا تُلغِ backend أبدًا — فقط أفرغ tunnel إن لم يكن UP
                 if (currentTunnelState != Tunnel.State.UP) {
                     try {
-                        backend = null
-                        Log.d(TAG, "onTrimMemory: released backend (tunnel not UP)")
+                        tunnel = null
+                        Log.d(TAG, "onTrimMemory: cleared tunnel (backend kept)")
                     } catch (_: Throwable) {}
                 }
 
@@ -852,6 +871,9 @@ class MyVpnService : VpnService() {
         connect(args)
     }
 
+    // ✅ جديد: هل هناك lastArgs في الذاكرة؟ (يستخدمها VpnHealthMonitor)
+    internal fun hasLastArgs(): Boolean = lastArgs != null
+
     private fun buildConfig(args: Map<String, Any>): Config {
         Log.d(TAG, "بناء إعدادات WireGuard...")
         VpnLogger.log(TAG, "buildConfig: building WireGuard config")
@@ -1036,6 +1058,9 @@ class MyVpnService : VpnService() {
     }
 }
 
+// ------------------------------------------------------------------
+// WgTunnel
+// ------------------------------------------------------------------
 class WgTunnel(
     private val configName: String = "VPN Config"
 ) : Tunnel {
