@@ -21,15 +21,24 @@ object VpnStateBus {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    // ✅ أقفال للـ thread-safety
+    private val stateLock = Any()
+    private val prefsLock = Any()
+
     fun init(ctx: Context) {
-        appContext = ctx.applicationContext
-        _configName = appContext
-            ?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            ?.getString(KEY_LAST_CONFIG, null)
-        Log.d(TAG, "VpnStateBus.init: restored configName=$_configName")
+        synchronized(stateLock) {
+            appContext = ctx.applicationContext
+            _configName = appContext
+                ?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                ?.getString(KEY_LAST_CONFIG, null)
+            Log.d(TAG, "VpnStateBus.init: restored configName=$_configName")
+        }
     }
 
-    fun snapshot(): Map<String, Any?> {
+    /**
+     * ✅ نسخة داخلية تُستدعى فقط داخل synchronized(stateLock)
+     */
+    private fun snapshotLocked(): Map<String, Any?> {
         val running = try { MyVpnService.isRunning } catch (_: Throwable) { false }
 
         val actualState = when {
@@ -46,77 +55,117 @@ object VpnStateBus {
         )
     }
 
+    /**
+     * ✅ نسخة عامة thread-safe
+     */
+    fun snapshot(): Map<String, Any?> = synchronized(stateLock) { snapshotLocked() }
+
     fun emit(state: String, message: String? = null, configName: String? = null) {
-        val newConfig = when {
-            state == "disconnected" || state == "error" -> null
-            configName != null -> configName
-            else -> _configName
+        val snap: Map<String, Any?>
+        val currentSink: EventChannel.EventSink?
+        val prefsUpdate: (() -> Unit)?
+
+        synchronized(stateLock) {
+            val newConfig = when {
+                state == "disconnected" || state == "error" -> null
+                configName != null -> configName
+                else -> _configName
+            }
+
+            if (state == _state && message == _message && newConfig == _configName) {
+                Log.d(TAG, "emit skipped (no change): state=$state")
+                return
+            }
+
+            Log.d(TAG, "VpnStateBus.emit: state=$state msg=$message config=$newConfig")
+            _state = state
+            _message = message
+            _configName = newConfig
+
+            snap = snapshotLocked()
+            currentSink = sink
+
+            prefsUpdate = {
+                val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                if (state == "error" && message != null) {
+                    prefs?.edit()?.putString(KEY_LAST_ERROR, message)?.apply()
+                }
+                if (newConfig != null) {
+                    prefs?.edit()?.putString(KEY_LAST_CONFIG, newConfig)?.apply()
+                } else {
+                    prefs?.edit()?.remove(KEY_LAST_CONFIG)?.apply()
+                }
+            }
         }
 
-        if (state == _state && message == _message && newConfig == _configName) {
-            Log.d(TAG, "emit skipped (no change): state=$state")
-            return
-        }
-
-        Log.d(TAG, "VpnStateBus.emit: state=$state msg=$message config=$newConfig")
-        _state = state
-        _message = message
-        _configName = newConfig
-
-        val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (state == "error" && message != null) {
-            prefs?.edit()?.putString(KEY_LAST_ERROR, message)?.apply()
-        }
-        if (newConfig != null) {
-            prefs?.edit()?.putString(KEY_LAST_CONFIG, newConfig)?.apply()
-        } else {
-            prefs?.edit()?.remove(KEY_LAST_CONFIG)?.apply()
-        }
+        // ✅ خارج القفل
+        prefsUpdate?.invoke()
 
         mainHandler.post {
             try {
-                sink?.success(snapshot())
+                currentSink?.success(snap)
             } catch (e: Throwable) {
                 Log.w(TAG, "sink.success failed (sink likely closed): ${e.message}")
             }
         }
     }
 
-    /// ✅ إرفاق sink مع إرسال حالة أولية (ذرّي)
+    /**
+     * ✅ إرفاق sink مع إرسال حالة أولية (ذرّي)
+     */
     fun attachSink(newSink: EventChannel.EventSink?) {
-        sink = newSink
-        if (newSink != null) {
-            val snap = snapshot()
+        val snap: Map<String, Any?>?
+        synchronized(stateLock) {
+            sink = newSink
+            snap = if (newSink != null) snapshotLocked() else null
+        }
+        if (newSink != null && snap != null) {
             mainHandler.post {
                 try { newSink.success(snap) } catch (_: Throwable) {}
             }
         }
     }
 
-    /// ✅ قراءة الخطأ المعلق بدون مسحه
+    /**
+     * ✅ قراءة الخطأ المعلق بدون مسحه
+     */
     fun peekPendingError(): String? {
-        return appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            ?.getString(KEY_LAST_ERROR, null)
+        synchronized(prefsLock) {
+            return appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                ?.getString(KEY_LAST_ERROR, null)
+        }
     }
 
+    /**
+     * ✅ قراءة ومسح الخطأ المعلق (ذرّي)
+     */
     fun consumePendingError(): String? {
-        val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return null
-        val err = prefs.getString(KEY_LAST_ERROR, null)
-        if (err != null) {
-            prefs.edit().remove(KEY_LAST_ERROR).apply()
+        synchronized(prefsLock) {
+            val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return null
+            val err = prefs.getString(KEY_LAST_ERROR, null)
+            if (err != null) {
+                prefs.edit().remove(KEY_LAST_ERROR).apply()
+            }
+            return err
         }
-        return err
     }
 
     fun reset() {
-        _state = "disconnected"
-        _message = null
-        _configName = null
-        appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            ?.edit()?.remove(KEY_LAST_ERROR)?.remove(KEY_LAST_CONFIG)?.apply()
+        val snap: Map<String, Any?>
+        val currentSink: EventChannel.EventSink?
+
+        synchronized(stateLock) {
+            _state = "disconnected"
+            _message = null
+            _configName = null
+            appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                ?.edit()?.remove(KEY_LAST_ERROR)?.remove(KEY_LAST_CONFIG)?.apply()
+            snap = snapshotLocked()
+            currentSink = sink
+        }
 
         mainHandler.post {
-            try { sink?.success(snapshot()) } catch (_: Throwable) {}
+            try { currentSink?.success(snap) } catch (_: Throwable) {}
         }
     }
 }
