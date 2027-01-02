@@ -113,18 +113,26 @@ class ServiceRestartReceiver : BroadcastReceiver() {
             false
         }
 
-        // ✅ wasConnected: هل كانت هناك جلسة جارية؟
         val wasConnected = try {
             MyVpnService.getInstance() != null
         } catch (_: Throwable) { false }
 
-        val shouldRestart = hasConfig && (wasConnected || app?.isAutoStartEnabled() == true)
+        // ✅ Logs إضافية قبل القرار
+        val autoStart = app?.isAutoStartEnabled()
+        Log.i(
+            TAG,
+            "ServiceRestartReceiver: hasConfig=$hasConfig wasConnected=$wasConnected " +
+                "autoStart=$autoStart isRunning=${MyVpnService.isRunning} " +
+                "instance=${MyVpnService.getInstance() != null}"
+        )
+
+        val shouldRestart = hasConfig && (wasConnected || autoStart == true)
 
         if (!shouldRestart) {
             Log.i(
                 TAG,
                 "skip restart: hasConfig=$hasConfig wasConnected=$wasConnected " +
-                    "autoStart=${app?.isAutoStartEnabled()}"
+                    "autoStart=$autoStart"
             )
             return
         }
@@ -138,8 +146,6 @@ class ServiceRestartReceiver : BroadcastReceiver() {
             return
         }
 
-        // ✅ لا تثق بـ isRunning/instance (stale بعد SIGKILL).
-        //    أرسل ACTION_START دائمًا — idempotent.
         Log.i(
             TAG,
             "dispatching ACTION_START (idempotent) — " +
