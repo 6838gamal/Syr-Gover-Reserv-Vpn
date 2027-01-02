@@ -15,28 +15,33 @@ import android.util.Log
  * - حالة الاتصال (متصل / غير متصل)
  * - سرعة تقديرية (عبر NetworkCapabilities)
  *
- * ✅ إصلاح: onCapabilitiesChanged يُطلق أحداثاً متكررة حتى لو لم تتغير الخصائص.
- *    نضيف debounce زمني (3 ثوانٍ) + مقارنة hash للخصائص لتجنب السجلات المتكررة
- *    والأحداث غير الضرورية التي قد تُسبب kick() في Dart.
+ * ✅ الإصلاحات:
+ *  - استبعاد شبكات VPN من NetworkRequest (لأن Monitor يراقب الشبكة الحقيقية)
+ *  - logCurrentState يستبعد VPN
+ *  - @Volatile للحقول المشتركة
+ *  - debounce ذكي (يسمح بالتغييرات المهمة فوراً)
+ *  - stop() آمن إذا cm == null
+ *  - onCapabilitiesChanged يسجل lastValidated/lastUnmetered بشكل صحيح
  */
 class NetworkMonitor(private val context: Context) {
 
     private val TAG = "NetworkMonitor"
     private var cm: ConnectivityManager? = null
     private var callback: ConnectivityManager.NetworkCallback? = null
-    private var lastNetworkType: String = "unknown"
-    private var lastConnected: Boolean = false
+
+    @Volatile private var lastNetworkType: String = "unknown"
+    @Volatile private var lastConnected: Boolean = false
 
     // ✅ debounce لـ CAPS CHANGED
-    private var lastCapsHash: Int = 0
-    private var lastCapsEmitMs: Long = 0L
+    @Volatile private var lastCapsHash: Int = 0
+    @Volatile private var lastCapsEmitMs: Long = 0L
     private val CAPS_MIN_INTERVAL_MS = 3_000L  // 3 ثوانٍ بين كل سجلين متتاليين
 
     // ✅ تتبع آخر خصائص مسجلة (لتجنب التكرار)
-    private var lastDownKbps: Int = -1
-    private var lastUpKbps: Int = -1
-    private var lastValidated: Boolean = false
-    private var lastUnmetered: Boolean = false
+    @Volatile private var lastDownKbps: Int = -1
+    @Volatile private var lastUpKbps: Int = -1
+    @Volatile private var lastValidated: Boolean = false
+    @Volatile private var lastUnmetered: Boolean = false
 
     fun start() {
         if (cm != null) return
@@ -48,10 +53,20 @@ class NetworkMonitor(private val context: Context) {
 
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)  // ✅ استبعد VPN
             .build()
 
         callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                // ✅ تجاهل VPN صراحةً (احتياطي)
+                val caps = try {
+                    cm?.getNetworkCapabilities(network)
+                } catch (_: Throwable) { null }
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                    Log.d(TAG, "onAvailable: VPN network — ignoring")
+                    return
+                }
+
                 val info = describeNetwork(network)
                 lastConnected = true
                 lastNetworkType = info.type
@@ -63,6 +78,8 @@ class NetworkMonitor(private val context: Context) {
                 lastCapsEmitMs = 0L
                 lastDownKbps = -1
                 lastUpKbps = -1
+                lastValidated = false
+                lastUnmetered = false
             }
 
             override fun onLost(network: Network) {
@@ -76,16 +93,25 @@ class NetworkMonitor(private val context: Context) {
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                // ✅ تجاهل VPN صراحةً
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    Log.d(TAG, "onCapabilitiesChanged: VPN network — ignoring")
+                    return
+                }
+
                 val now = SystemClock.elapsedRealtime()
                 val info = describeNetwork(network, caps)
+
+                val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                val unmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
 
                 // ✅ حساب hash من الخصائص المهمة فقط
                 val hash = buildString {
                     append(info.type).append('|')
                     append(caps.linkDownstreamBandwidthKbps).append('|')
                     append(caps.linkUpstreamBandwidthKbps).append('|')
-                    append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)).append('|')
-                    append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+                    append(validated).append('|')
+                    append(unmetered)
                 }.hashCode()
 
                 // ✅ تجاهل إذا نفس الخصائص تماماً
@@ -93,9 +119,13 @@ class NetworkMonitor(private val context: Context) {
                     return
                 }
 
-                // ✅ تجاهل إذا مرّ أقل من 3 ثوانٍ (debounce)
-                if (lastCapsEmitMs != 0L && (now - lastCapsEmitMs) < CAPS_MIN_INTERVAL_MS) {
-                    // سجّل فقط على مستوى debug (لا يظهر في السجلات العادية)
+                // ✅ التغييرات المهمة (validated/unmetered) تُسجَّل فوراً
+                val importantChanged = (validated != lastValidated) || (unmetered != lastUnmetered)
+
+                // ✅ debounce فقط للتغييرات غير المهمة (bandwidth)
+                if (!importantChanged && lastCapsEmitMs != 0L &&
+                    (now - lastCapsEmitMs) < CAPS_MIN_INTERVAL_MS
+                ) {
                     return
                 }
 
@@ -103,8 +133,8 @@ class NetworkMonitor(private val context: Context) {
                 lastCapsEmitMs = now
                 lastDownKbps = caps.linkDownstreamBandwidthKbps
                 lastUpKbps = caps.linkUpstreamBandwidthKbps
-                lastValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                lastUnmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                lastValidated = validated
+                lastUnmetered = unmetered
 
                 VpnLogger.network(
                     TAG,
@@ -118,9 +148,15 @@ class NetworkMonitor(private val context: Context) {
         }
 
         try {
-            cm!!.registerNetworkCallback(request, callback!!)
-            VpnLogger.log(TAG, "NetworkMonitor started")
-            logCurrentState("initial")
+            val cmLocal = cm
+            val cbLocal = callback
+            if (cmLocal != null && cbLocal != null) {
+                cmLocal.registerNetworkCallback(request, cbLocal)
+                VpnLogger.log(TAG, "NetworkMonitor started")
+                logCurrentState("initial")
+            } else {
+                VpnLogger.error(TAG, "registerNetworkCallback skipped: cm or callback is null")
+            }
         } catch (e: Throwable) {
             VpnLogger.error(TAG, "registerNetworkCallback failed", e)
         }
@@ -128,18 +164,23 @@ class NetworkMonitor(private val context: Context) {
 
     fun stop() {
         try {
-            callback?.let { cm?.unregisterNetworkCallback(it) }
+            val cb = callback
+            val cmLocal = cm
+            if (cb != null && cmLocal != null) {
+                cmLocal.unregisterNetworkCallback(cb)
+            }
             callback = null
             cm = null
             VpnLogger.log(TAG, "NetworkMonitor stopped")
         } catch (e: Throwable) {
             VpnLogger.error(TAG, "unregisterNetworkCallback failed", e)
+            callback = null
+            cm = null
         }
     }
 
     /**
      * يصف الشبكة الحالية: النوع + السرعة + الإضافات
-     * ✅ إرجاع data class بدلاً من Triple (أوضح وأسهل في القراءة)
      */
     private data class NetworkInfo(
         val type: String,
@@ -168,7 +209,6 @@ class NetworkMonitor(private val context: Context) {
         val down = c?.linkDownstreamBandwidthKbps?.let { "$it Kbps" } ?: "?"
         val up = c?.linkUpstreamBandwidthKbps?.let { "$it Kbps" } ?: "?"
 
-        // معلومات إضافية
         val extras = buildString {
             if (c?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) {
                 append("validated ")
@@ -182,20 +222,28 @@ class NetworkMonitor(private val context: Context) {
     }
 
     /**
-     * يسجل الحالة الحالية مرة واحدة
+     * يسجل الحالة الحالية مرة واحدة (مع استبعاد VPN)
      */
     fun logCurrentState(label: String) {
         try {
-            val active = cm?.activeNetwork ?: run {
-                VpnLogger.network(TAG, "[$label] NO ACTIVE NETWORK")
+            val cmLocal = cm ?: return
+
+            // ✅ ابحث عن شبكة غير VPN
+            val active = cmLocal.allNetworks.firstOrNull { n ->
+                val c = cmLocal.getNetworkCapabilities(n)
+                c != null &&
+                    !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            } ?: run {
+                VpnLogger.network(TAG, "[$label] NO NON-VPN ACTIVE NETWORK")
                 return
             }
-            val c = cm?.getNetworkCapabilities(active)
+
+            val c = cmLocal.getNetworkCapabilities(active)
             val type = when {
                 c?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
                 c?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Cellular"
                 c?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "Ethernet"
-                c?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true -> "VPN"
                 else -> "Other"
             }
             val validated = c?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
