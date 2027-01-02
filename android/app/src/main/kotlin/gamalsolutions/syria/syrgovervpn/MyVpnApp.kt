@@ -91,6 +91,15 @@ class MyVpnApp : Application() {
                         AppLifecycle.onBackground()
                         if (isAutoStartEnabled()) {
                             ensureWatchdogScheduled()
+                            // ✅ جدول scheduleAlarm(1s) — إذا النظام قتل MyVpnService، سيعود
+                            try {
+                                ServiceRestartReceiver.scheduleAlarm(this@MyVpnApp, 1_000L)
+                                Log.d(TAG, "AppLifecycle.onStop: alarm(1s) scheduled (safety net)")
+                                VpnLogger.log(TAG, "AppLifecycle.onStop: alarm(1s) scheduled")
+                            } catch (e: Throwable) {
+                                Log.w(TAG, "AppLifecycle.onStop: scheduleAlarm failed", e)
+                                VpnLogger.error(TAG, "AppLifecycle.onStop: scheduleAlarm failed", e)
+                            }
                         }
                     }
                 }
