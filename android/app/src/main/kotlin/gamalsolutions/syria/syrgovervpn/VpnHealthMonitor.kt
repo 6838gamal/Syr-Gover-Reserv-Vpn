@@ -16,8 +16,8 @@ import java.net.Socket
  * - هل هناك اتصال إنترنت؟ (عبر الشبكة الحقيقية، ليس عبر النفق)
  * - مدة التشغيل (uptime)
  *
- * ✅ إصلاح نهائي: نبحث عن شبكة غير VPN في allNetworks
- *    لأن activeNetwork على Android 9 قد يُرجع النفق نفسه.
+ * ✅ إصلاح: عند tunnel=DOWN && running=true && lastArgs != null
+ *    نُطلق reconnect() (مع throttle 30s) لإعادة الاتصال تلقائيًا.
  */
 class VpnHealthMonitor(
     private val context: Context,
@@ -34,6 +34,10 @@ class VpnHealthMonitor(
 
     private var consecutiveConnectivityFails = 0
     private val maxConnectivityFails = 3
+
+    // ✅ جديد: throttle لإعادة الاتصال
+    private var lastReconnectAttemptMs: Long = 0
+    private val reconnectThrottleMs: Long = 30_000L
 
     private val dnsServers = listOf(
         "1.1.1.1" to 53,
@@ -91,8 +95,59 @@ class VpnHealthMonitor(
             "PROBE: running=$running tunnel=$tunnelState uptime=$uptimeStr mem=$memInfo"
         )
 
+        // ✅ جديد: كشف النفق الساقط مع خدمة حية → إعادة اتصال
+        if (running && tunnelState == "DOWN") {
+            maybeReconnect()
+            return
+        }
+
         if (running && tunnelState == "UP") {
             testConnectivity()
+        }
+    }
+
+    // ✅ جديد: إعادة الاتصال عند سقوط النفق
+    private fun maybeReconnect() {
+        val svc = MyVpnService.getInstance()
+        if (svc == null) {
+            VpnLogger.log(TAG, "maybeReconnect: service instance is null — skip")
+            return
+        }
+
+        // ✅ لا تُعيد الاتصال إذا كانت الخدمة في حالة قطع يدوي/سحب صلاحية
+        //    (نعتمد على isRunning + lastArgs != null كإشارة كافية)
+        val hasArgs = try {
+            svc.hasLastArgs()
+        } catch (_: Throwable) { false }
+
+        if (!hasArgs) {
+            VpnLogger.log(TAG, "maybeReconnect: no lastArgs — skip (manual stop?)")
+            return
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastReconnectAttemptMs < reconnectThrottleMs) {
+            VpnLogger.log(
+                TAG,
+                "maybeReconnect: throttled (${now - lastReconnectAttemptMs}ms < ${reconnectThrottleMs}ms)"
+            )
+            return
+        }
+
+        lastReconnectAttemptMs = now
+        VpnLogger.log(TAG, "maybeReconnect: tunnel=DOWN while running=true — triggering reconnect")
+        VpnLogger.state(
+            previous = "running=true tunnel=DOWN",
+            current = "reconnect-requested",
+            reason = "VpnHealthMonitor/maybeReconnect"
+        )
+
+        try {
+            // ✅ استخدم reconnect() مباشرة (يعيد الاتصال بـ lastArgs)
+            //    أو kick() (الذي يستدعي reconnect داخليًا)
+            svc.reconnect()
+        } catch (e: Throwable) {
+            VpnLogger.error(TAG, "maybeReconnect: reconnect failed", e)
         }
     }
 
