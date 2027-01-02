@@ -38,6 +38,9 @@ class MainActivity : FlutterActivity() {
     private var pendingNotifResult: MethodChannel.Result? = null
     private var pendingBatteryResult: MethodChannel.Result? = null
 
+    // ✅ flag لتتبع طلب صلاحية VPN الجاري
+    private var permissionRequestInFlight = false
+
     // ------------------------------------------------------------------
     // Lifecycle
     // ------------------------------------------------------------------
@@ -67,7 +70,8 @@ class MainActivity : FlutterActivity() {
             pendingBatteryResult = null
         }
 
-        if (pendingPermissionResult != null) {
+        // ✅ لا تعيد pendingPermissionResult إذا كان الطلب لا يزال جارياً
+        if (pendingPermissionResult != null && !permissionRequestInFlight) {
             Log.w(TAG, "onResume: releasing stale VPN permission result")
             try { pendingPermissionResult?.success(false) } catch (_: Throwable) {}
             pendingPermissionResult = null
@@ -92,6 +96,21 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         Log.d(TAG, "MainActivity.onDestroy — VPN service kept alive")
+
+        // ✅ ألغِ الطلبات المعلقة لتجنب تعليق Flutter
+        try {
+            pendingPermissionResult?.error("DESTROYED", "activity destroyed", null)
+            pendingPermissionResult = null
+        } catch (_: Throwable) {}
+        try {
+            pendingNotifResult?.error("DESTROYED", "activity destroyed", null)
+            pendingNotifResult = null
+        } catch (_: Throwable) {}
+        try {
+            pendingBatteryResult?.error("DESTROYED", "activity destroyed", null)
+            pendingBatteryResult = null
+        } catch (_: Throwable) {}
+
         super.onDestroy()
     }
 
@@ -158,8 +177,8 @@ class MainActivity : FlutterActivity() {
                             result.success(ConfigPersistence.isAutostartEnabled(this))
                         "setAutostart" -> {
                             val enabled = call.argument<Boolean>("enabled") ?: false
+                            // ✅ ConfigPersistence.setAutostart يستدعي MyVpnApp.setAutoStart
                             ConfigPersistence.setAutostart(this, enabled)
-                            (application as? MyVpnApp)?.setAutoStart(enabled)
                             result.success(null)
                         }
                         "clearLastConfig" -> {
@@ -170,7 +189,7 @@ class MainActivity : FlutterActivity() {
                             result.success(ConfigPersistence.loadLastConfig(this))
                         }
 
-                        // ✅ جديد: selected config (لا يُمسح عند disconnect)
+                        // ✅ selected config (لا يُمسح عند disconnect)
                         "saveSelectedConfig" -> {
                             val args = call.arguments as? Map<String, Any> ?: emptyMap()
                             ConfigPersistence.saveSelectedConfig(this, args)
@@ -223,8 +242,9 @@ class MainActivity : FlutterActivity() {
 
                         "scheduleRestart" -> {
                             val minutes = call.argument<Int>("minutes") ?: 15
-                            Log.d(TAG, "scheduleRestart minutes=$minutes")
-                            ServiceRestartReceiver.scheduleAlarm(this, minutes)
+                            val delayMs = minutes * 60_000L
+                            Log.d(TAG, "scheduleRestart minutes=$minutes (delayMs=$delayMs)")
+                            ServiceRestartReceiver.scheduleAlarm(this, delayMs)
                             result.success(true)
                         }
                         "cancelRestart" -> {
@@ -336,6 +356,7 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_VPN) {
+            permissionRequestInFlight = false
             val granted = resultCode == Activity.RESULT_OK
             Log.d(TAG, "VPN permission result: granted=$granted")
             if (!granted) {
@@ -386,6 +407,7 @@ class MainActivity : FlutterActivity() {
         }
         Log.d(TAG, "requesting VPN permission")
         pendingPermissionResult = result
+        permissionRequestInFlight = true
         try {
             @Suppress("DEPRECATION")
             startActivityForResult(intent, REQUEST_VPN)
@@ -393,6 +415,7 @@ class MainActivity : FlutterActivity() {
             Log.e(TAG, "failed to launch permission intent", e)
             NotificationErrorLogger.log(this, "handlePrepare/startActivityForResult", e)
             pendingPermissionResult = null
+            permissionRequestInFlight = false
             result.error("PERMISSION_LAUNCH_FAILED", e.message, null)
         }
     }
@@ -435,10 +458,20 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        val batteryOk = isIgnoringBatteryOptimizations()
-        if (!batteryOk) {
-            Log.w(TAG, "handleConnect: battery optimization NOT ignored — requesting")
-            VpnLogger.log(TAG, "handleConnect: battery optimization NOT ignored")
+        // ✅ ابدأ الخدمة أولاً
+        try {
+            MyVpnService.start(this, args)
+            result.success(null)
+        } catch (e: Exception) {
+            Log.e(TAG, "MyVpnService.start failed", e)
+            NotificationErrorLogger.log(this, "handleConnect/MyVpnService.start", e)
+            try { VpnStateBus.emit("error", e.message ?: e.toString()) } catch (_: Throwable) {}
+            result.error("START_FAILED", e.message, null)
+            return
+        }
+
+        // ✅ بعد بدء الخدمة، افتح الإعدادات (اختياري)
+        if (!isIgnoringBatteryOptimizations() && AppLifecycle.isForeground) {
             try {
                 startActivity(
                     Intent(
@@ -453,22 +486,14 @@ class MainActivity : FlutterActivity() {
             Log.d(TAG, "handleConnect: battery optimization already ignored ✅")
         }
 
-        try {
-            if (openAutoStartSettingsInternal()) {
-                Log.d(TAG, "handleConnect: autostart settings opened")
+        if (AppLifecycle.isForeground) {
+            try {
+                if (openAutoStartSettingsInternal()) {
+                    Log.d(TAG, "handleConnect: autostart settings opened")
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "handleConnect: autostart settings failed", e)
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "handleConnect: autostart settings failed", e)
-        }
-
-        try {
-            MyVpnService.start(this, args)
-            result.success(null)
-        } catch (e: Exception) {
-            Log.e(TAG, "MyVpnService.start failed", e)
-            NotificationErrorLogger.log(this, "handleConnect/MyVpnService.start", e)
-            try { VpnStateBus.emit("error", e.message ?: e.toString()) } catch (_: Throwable) {}
-            result.error("START_FAILED", e.message, null)
         }
     }
 
@@ -602,6 +627,10 @@ class MainActivity : FlutterActivity() {
 
             Handler(Looper.getMainLooper()).postDelayed({
                 try {
+                    if (isFinishing || isDestroyed) {
+                        Log.d(TAG, "maybeAskBatteryOptimizationOnce: activity destroyed — skip")
+                        return@postDelayed
+                    }
                     if (!isIgnoringBatteryOptimizations()) {
                         Log.d(TAG, "maybeAskBatteryOptimizationOnce: launching intent")
                         startActivity(
