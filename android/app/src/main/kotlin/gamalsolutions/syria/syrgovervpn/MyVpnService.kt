@@ -557,29 +557,14 @@ class MyVpnService : VpnService() {
         VpnLogger.log(TAG, "onTaskRemoved — app swiped from recents")
         NotificationErrorLogger.log(this, "onTaskRemoved", null, "app removed from recents")
 
-        // ✅ تحقق إذا كانت الخدمة لا تزال تعمل
-        if (isRunning && currentTunnelState == Tunnel.State.UP) {
-            Log.i(TAG, "onTaskRemoved: VPN still UP — no action needed")
-            VpnLogger.log(TAG, "onTaskRemoved: VPN still UP — no action needed")
-        } else {
-            Log.w(TAG, "onTaskRemoved: VPN DOWN — scheduling immediate restart")
-            VpnLogger.log(TAG, "onTaskRemoved: VPN DOWN — scheduling immediate restart")
-            try {
-                ServiceRestartReceiver.scheduleAlarm(this, 1_000L)
-                Log.i(TAG, "onTaskRemoved: alarm(1s) scheduled for restart")
-                VpnLogger.log(TAG, "onTaskRemoved: alarm(1s) scheduled for restart")
-            } catch (e: Throwable) {
-                Log.w(TAG, "onTaskRemoved: scheduleAlarm failed", e)
-                VpnLogger.error(TAG, "onTaskRemoved: scheduleAlarm failed", e)
-            }
-        }
-
+        // ✅ دائماً جدول scheduleAlarm(1s) — ServiceRestartReceiver سيتحقق
         try {
-            ServiceRestartReceiver.scheduleJob(this, 5_000L)
-            Log.d(TAG, "onTaskRemoved: JobScheduler safety net scheduled")
-            VpnLogger.log(TAG, "onTaskRemoved: JobScheduler safety net scheduled")
+            ServiceRestartReceiver.scheduleAlarm(this, 1_000L)
+            Log.i(TAG, "onTaskRemoved: alarm(1s) scheduled (safety net)")
+            VpnLogger.log(TAG, "onTaskRemoved: alarm(1s) scheduled (safety net)")
         } catch (e: Throwable) {
-            VpnLogger.error(TAG, "onTaskRemoved scheduleJob failed", e)
+            Log.w(TAG, "onTaskRemoved: scheduleAlarm failed", e)
+            VpnLogger.error(TAG, "onTaskRemoved: scheduleAlarm failed", e)
         }
 
         scheduleHeartbeat()
@@ -650,7 +635,6 @@ class MyVpnService : VpnService() {
         val willRestart = hasSavedConfig && (wasConnected || app?.isAutoStartEnabled() == true)
 
         // ✅ لا تستدعِ setState(DOWN) إذا willRestart == true (النفق يبقى)
-        //    لأن AlarmManager/JobScheduler سيعيد تشغيل الخدمة
         if (!willRestart) {
             try {
                 tunnel?.let { t ->
@@ -709,7 +693,6 @@ class MyVpnService : VpnService() {
                 "isManualStop=$isManualStop isRevoked=$isRevoked"
         )
 
-        // ✅ لا تستدعِ VpnStateBus.reset() إذا willRestart == true
         if (willRestart) {
             try { VpnStateBus.emit("connecting", "جارٍ إعادة الاتصال...", null) } catch (_: Throwable) {}
         } else {
@@ -727,7 +710,6 @@ class MyVpnService : VpnService() {
                 VpnLogger.log(TAG, "onDestroy: will restart — keeping notification DETACHED")
 
                 try {
-                    // ✅ AlarmManager (1s) — أسرع من JobScheduler (30s)
                     ServiceRestartReceiver.scheduleAlarm(this, 1_000L)
                     scheduleHeartbeat()
                     VpnLogger.log(TAG, "onDestroy: alarm(1s) + heartbeat scheduled")
@@ -772,9 +754,7 @@ class MyVpnService : VpnService() {
 
         when {
             level >= TRIM_MEMORY_RUNNING_CRITICAL -> {
-                VpnLogger.log(TAG, "onTrimMemory CRITICAL level=$level — freeing memory")
-                NotificationErrorLogger.log(this, "onTrimMemory", null, "critical level=$level")
-
+                // ✅ لا تسجل (لتجنب المزيد من الذاكرة)
                 if (currentTunnelState != Tunnel.State.UP) {
                     try {
                         tunnel = null
