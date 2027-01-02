@@ -177,7 +177,6 @@ class MainActivity : FlutterActivity() {
                             result.success(ConfigPersistence.isAutostartEnabled(this))
                         "setAutostart" -> {
                             val enabled = call.argument<Boolean>("enabled") ?: false
-                            // ✅ ConfigPersistence.setAutostart يستدعي MyVpnApp.setAutoStart
                             ConfigPersistence.setAutostart(this, enabled)
                             result.success(null)
                         }
@@ -189,7 +188,6 @@ class MainActivity : FlutterActivity() {
                             result.success(ConfigPersistence.loadLastConfig(this))
                         }
 
-                        // ✅ selected config (لا يُمسح عند disconnect)
                         "saveSelectedConfig" -> {
                             val args = call.arguments as? Map<String, Any> ?: emptyMap()
                             ConfigPersistence.saveSelectedConfig(this, args)
