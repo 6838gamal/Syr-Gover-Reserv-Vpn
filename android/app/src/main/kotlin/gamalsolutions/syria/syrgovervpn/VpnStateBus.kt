@@ -37,11 +37,15 @@ object VpnStateBus {
         }
     }
 
+    /**
+     * ✅ snapshotLocked: لا تعيد "disconnected" إذا _state == "connecting"
+     *    (لأن VPN سيعود)
+     */
     private fun snapshotLocked(): Map<String, Any?> {
         val running = try { MyVpnService.isRunning } catch (_: Throwable) { false }
 
         val actualState = when {
-            !running && _state != "disconnected" -> "disconnected"
+            !running && _state != "disconnected" && _state != "connecting" -> "disconnected"
             else -> _state
         }
 
@@ -105,6 +109,10 @@ object VpnStateBus {
         }
     }
 
+    /**
+     * ✅ attachSink: يرسل snapshot() (الذي يحتوي على الحالة الحالية)
+     *    هذا يضمن أن Flutter يحصل على "connected" إذا كان VPN نشطاً
+     */
     fun attachSink(newSink: EventChannel.EventSink?) {
         val snap: Map<String, Any?>?
         synchronized(stateLock) {
