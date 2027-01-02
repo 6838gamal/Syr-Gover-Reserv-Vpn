@@ -20,13 +20,15 @@ object VpnStateBus {
     @Volatile private var _configName: String? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
-
-    // ✅ أقفال للـ thread-safety
     private val stateLock = Any()
     private val prefsLock = Any()
 
     fun init(ctx: Context) {
         synchronized(stateLock) {
+            if (appContext != null) {
+                Log.d(TAG, "VpnStateBus.init: already initialized")
+                return
+            }
             appContext = ctx.applicationContext
             _configName = appContext
                 ?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -35,9 +37,6 @@ object VpnStateBus {
         }
     }
 
-    /**
-     * ✅ نسخة داخلية تُستدعى فقط داخل synchronized(stateLock)
-     */
     private fun snapshotLocked(): Map<String, Any?> {
         val running = try { MyVpnService.isRunning } catch (_: Throwable) { false }
 
@@ -55,9 +54,6 @@ object VpnStateBus {
         )
     }
 
-    /**
-     * ✅ نسخة عامة thread-safe
-     */
     fun snapshot(): Map<String, Any?> = synchronized(stateLock) { snapshotLocked() }
 
     fun emit(state: String, message: String? = null, configName: String? = null) {
@@ -98,7 +94,6 @@ object VpnStateBus {
             }
         }
 
-        // ✅ خارج القفل
         prefsUpdate?.invoke()
 
         mainHandler.post {
@@ -110,9 +105,6 @@ object VpnStateBus {
         }
     }
 
-    /**
-     * ✅ إرفاق sink مع إرسال حالة أولية (ذرّي)
-     */
     fun attachSink(newSink: EventChannel.EventSink?) {
         val snap: Map<String, Any?>?
         synchronized(stateLock) {
@@ -126,9 +118,6 @@ object VpnStateBus {
         }
     }
 
-    /**
-     * ✅ قراءة الخطأ المعلق بدون مسحه
-     */
     fun peekPendingError(): String? {
         synchronized(prefsLock) {
             return appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -136,9 +125,6 @@ object VpnStateBus {
         }
     }
 
-    /**
-     * ✅ قراءة ومسح الخطأ المعلق (ذرّي)
-     */
     fun consumePendingError(): String? {
         synchronized(prefsLock) {
             val prefs = appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return null
