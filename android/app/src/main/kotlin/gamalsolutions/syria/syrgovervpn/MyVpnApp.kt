@@ -3,26 +3,27 @@ package gamalsolutions.syria.syrgovervpn
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.job.JobScheduler
 import android.content.Context
 import android.os.Build
 import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import java.util.concurrent.atomic.AtomicInteger
 
 class MyVpnApp : Application() {
 
     companion object {
         private const val TAG = "VPN_TAG"
 
-        // مفاتيح SharedPreferences الموحّدة — مصدر واحد للحقيقة
         const val PREFS_NAME = "vpn_prefs"
         const val KEY_AUTO_START = "auto_start"
         const val KEY_LAST_START_ATTEMPT = "last_start_attempt"
         const val KEY_LAST_STOP_REASON = "last_stop_reason"
 
-        // JobScheduler ID
         const val JOB_ID_WATCHDOG = 3001
 
         @Volatile
@@ -37,6 +38,12 @@ class MyVpnApp : Application() {
         var healthMonitor: VpnHealthMonitor? = null
             private set
     }
+
+    // ✅ ioScope للكتابة غير المتزامنة في NotificationErrorLogger
+    val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+    // ✅ عدّاد أخطاء التهيئة
+    private val initErrors = AtomicInteger(0)
 
     override fun onCreate() {
         super.onCreate()
@@ -71,7 +78,11 @@ class MyVpnApp : Application() {
 
         // 4. مراقب صحة VPN
         safeInit("VpnHealthMonitor") {
-            val nm = networkMonitor ?: NetworkMonitor(this).also { it.start(); networkMonitor = it }
+            val nm = networkMonitor
+            if (nm == null) {
+                VpnLogger.log(TAG, "VpnHealthMonitor: NetworkMonitor not available — skipping")
+                return@safeInit
+            }
             val hm = VpnHealthMonitor(this, nm)
             hm.start(10_000L)
             healthMonitor = hm
@@ -92,8 +103,9 @@ class MyVpnApp : Application() {
                         Log.d(TAG, "AppLifecycle → background")
                         VpnLogger.log(TAG, "AppLifecycle → background")
                         AppLifecycle.onBackground()
-                        // عند الانتقال للخلفية: تأكد من أن المراقب مجدول
-                        ensureWatchdogScheduled()
+                        if (isAutoStartEnabled()) {
+                            ensureWatchdogScheduled()
+                        }
                     }
                 }
             )
@@ -107,11 +119,11 @@ class MyVpnApp : Application() {
             if (isAutoStartEnabled()) {
                 Log.d(TAG, "auto_start enabled — scheduling immediate restart check")
                 VpnLogger.log(TAG, "auto_start enabled — scheduling restart check")
-                ServiceRestartReceiver.scheduleAlarm(this, 1)
+                ServiceRestartReceiver.scheduleAlarm(this, 1_000L)
             }
         }
 
-        VpnLogger.log(TAG, "MyVpnApp.onCreate completed")
+        VpnLogger.log(TAG, "MyVpnApp.onCreate completed (initErrors=${initErrors.get()})")
     }
 
     // ============================================================
@@ -119,7 +131,18 @@ class MyVpnApp : Application() {
     // ============================================================
     private fun setupGlobalExceptionHandler() {
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+        if (defaultHandler is MyUncaughtExceptionHandler) {
+            Log.w(TAG, "Global exception handler already installed — skip")
+            return
+        }
+        Thread.setDefaultUncaughtExceptionHandler(MyUncaughtExceptionHandler(defaultHandler))
+        Log.d(TAG, "Global exception handler installed")
+    }
+
+    private class MyUncaughtExceptionHandler(
+        private val delegate: Thread.UncaughtExceptionHandler?
+    ) : Thread.UncaughtExceptionHandler {
+        override fun uncaughtException(thread: Thread, throwable: Throwable) {
             try {
                 VpnLogger.error(
                     "UNCAUGHT",
@@ -127,11 +150,10 @@ class MyVpnApp : Application() {
                     throwable
                 )
                 VpnLogger.log("UNCAUGHT", "App will crash — see errors log")
-                Log.e(TAG, "UNCAUGHT EXCEPTION in thread ${thread.name}", throwable)
+                Log.e("VPN_TAG", "UNCAUGHT EXCEPTION in thread ${thread.name}", throwable)
             } catch (_: Throwable) {}
-            defaultHandler?.uncaughtException(thread, throwable)
+            delegate?.uncaughtException(thread, throwable)
         }
-        Log.d(TAG, "Global exception handler installed")
     }
 
     // ============================================================
@@ -175,11 +197,13 @@ class MyVpnApp : Application() {
     // ============================================================
     // JobScheduler — تفويض إلى BootJobService (مصدر واحد)
     // ============================================================
-    /**
-     * ✅ تم الإصلاح: تفويض كامل إلى BootJobService.schedule()
-     *    وإرجاع Boolean حقيقي بدلاً من تجاهل النتيجة.
-     */
     fun ensureWatchdogScheduled(): Boolean {
+        // ✅ لا تجدول إذا كان auto_start معطلاً
+        if (!isAutoStartEnabled()) {
+            Log.d(TAG, "ensureWatchdogScheduled: auto_start disabled — skip")
+            VpnLogger.log(TAG, "ensureWatchdogScheduled: auto_start disabled — skip")
+            return false
+        }
         return try {
             BootJobService.schedule(this)
             true
@@ -247,6 +271,24 @@ class MyVpnApp : Application() {
         } catch (_: Throwable) {}
     }
 
+    // ✅ دوال قراءة جديدة
+    fun getLastStartAttempt(): Long {
+        return try {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getLong(KEY_LAST_START_ATTEMPT, 0L)
+        } catch (_: Throwable) { 0L }
+    }
+
+    fun getLastStopReason(): String? {
+        return try {
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getString(KEY_LAST_STOP_REASON, null)
+        } catch (_: Throwable) { null }
+    }
+
+    // ✅ عدّاد أخطاء التهيئة
+    fun getInitErrorCount(): Int = initErrors.get()
+
     // ============================================================
     // Utility: تنفيذ آمن مع تسجيل الخطأ
     // ============================================================
@@ -254,6 +296,7 @@ class MyVpnApp : Application() {
         try {
             block()
         } catch (e: Throwable) {
+            initErrors.incrementAndGet()
             Log.e(TAG, "$name failed: ${e.javaClass.simpleName}: ${e.message}", e)
             try {
                 VpnLogger.error("MyVpnApp.safeInit", "$name failed", e)
