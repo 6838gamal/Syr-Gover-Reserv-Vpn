@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import com.wireguard.android.backend.Tunnel
 
 class ServiceRestartReceiver : BroadcastReceiver() {
 
@@ -19,26 +20,30 @@ class ServiceRestartReceiver : BroadcastReceiver() {
         private const val REQ_CODE = 2001
         private const val JOB_ID = 2002
 
-        fun scheduleAlarm(context: Context, minutes: Int) {
+        /**
+         * ✅ التوقيع الجديد: delayMs بالميلي ثانية (وليس دقائق)
+         *    هذا يتوافق مع كل الاستدعاءات في MyVpnService و MyVpnApp.
+         */
+        fun scheduleAlarm(context: Context, delayMs: Long) {
             val appContext = context.applicationContext
             val am = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             val pi = pendingIntent(appContext)
 
-            val delayMs = if (minutes <= 0) 1_000L else minutes * 60_000L
-            val triggerAt = System.currentTimeMillis() + delayMs
+            val safeDelay = delayMs.coerceAtLeast(1_000L)
+            val triggerAt = System.currentTimeMillis() + safeDelay
 
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     if (am.canScheduleExactAlarms()) {
                         am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-                        Log.d(TAG, "Restart alarm (exact) in ${delayMs}ms")
+                        Log.d(TAG, "Restart alarm (exact) in ${safeDelay}ms")
                     } else {
                         am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-                        Log.d(TAG, "Restart alarm (inexact) in ${delayMs}ms")
+                        Log.d(TAG, "Restart alarm (inexact) in ${safeDelay}ms")
                     }
                 } else {
                     am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-                    Log.d(TAG, "Restart alarm (exact) in ${delayMs}ms")
+                    Log.d(TAG, "Restart alarm (exact) in ${safeDelay}ms")
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "scheduleAlarm failed", e)
@@ -100,7 +105,14 @@ class ServiceRestartReceiver : BroadcastReceiver() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        Log.i(TAG, "ServiceRestartReceiver fired: action=${intent.action}")
+        val action = intent.action
+        Log.i(TAG, "ServiceRestartReceiver fired: action=$action")
+
+        // ✅ تحقق من action
+        if (action != ACTION) {
+            Log.w(TAG, "unexpected action: $action — ignoring")
+            return
+        }
 
         val appContext = context.applicationContext
         val app = appContext as? MyVpnApp
@@ -113,26 +125,34 @@ class ServiceRestartReceiver : BroadcastReceiver() {
             false
         }
 
+        // ✅ تحقق دقيق من حالة الاتصال
         val wasConnected = try {
-            MyVpnService.getInstance() != null
+            MyVpnService.isRunning && MyVpnService.currentTunnelState == Tunnel.State.UP
         } catch (_: Throwable) { false }
 
-        // ✅ Logs إضافية قبل القرار
+        // ✅ تحقق من سبب الإيقاف الأخير
+        val lastStopReason = app?.getLastStopReason()
+        val wasManualStop = lastStopReason == "manual_stop" || lastStopReason == "revoked"
+
         val autoStart = app?.isAutoStartEnabled()
+
         Log.i(
             TAG,
             "ServiceRestartReceiver: hasConfig=$hasConfig wasConnected=$wasConnected " +
-                "autoStart=$autoStart isRunning=${MyVpnService.isRunning} " +
+                "autoStart=$autoStart wasManualStop=$wasManualStop " +
+                "lastStopReason=$lastStopReason " +
+                "isRunning=${MyVpnService.isRunning} " +
                 "instance=${MyVpnService.getInstance() != null}"
         )
 
-        val shouldRestart = hasConfig && (wasConnected || autoStart == true)
+        // ✅ لا تعيد التشغيل إذا كان المستخدم أوقف يدوياً
+        val shouldRestart = hasConfig && !wasManualStop && (wasConnected || autoStart == true)
 
         if (!shouldRestart) {
             Log.i(
                 TAG,
                 "skip restart: hasConfig=$hasConfig wasConnected=$wasConnected " +
-                    "autoStart=$autoStart"
+                    "autoStart=$autoStart wasManualStop=$wasManualStop"
             )
             return
         }
@@ -156,15 +176,24 @@ class ServiceRestartReceiver : BroadcastReceiver() {
         val svc = Intent(appContext, MyVpnService::class.java).apply {
             action = MyVpnService.ACTION_START
         }
+
+        // ✅ سجّل المحاولة قبل startForegroundService
+        app?.recordStartAttempt()
+
         val started = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 appContext.startForegroundService(svc)
             } else {
                 appContext.startService(svc)
             }
-            app?.recordStartAttempt()
             Log.i(TAG, "VPN service start dispatched")
             true
+        } catch (e: android.app.ForegroundServiceStartNotAllowedException) {
+            Log.e(TAG, "startForegroundService not allowed from background", e)
+            NotificationErrorLogger.log(
+                appContext, "ServiceRestartReceiver/startNotAllowed", e
+            )
+            false
         } catch (e: Throwable) {
             Log.e(TAG, "start failed: ${e.javaClass.simpleName}: ${e.message}", e)
             NotificationErrorLogger.log(appContext, "ServiceRestartReceiver/start", e)
@@ -176,7 +205,7 @@ class ServiceRestartReceiver : BroadcastReceiver() {
                 scheduleJob(appContext, 5_000L)
                 Log.i(TAG, "Rescheduled via JobScheduler in 5s")
             } catch (_: Throwable) {
-                try { scheduleAlarm(appContext, 5) } catch (_: Throwable) {}
+                try { scheduleAlarm(appContext, 5_000L) } catch (_: Throwable) {}
             }
         }
     }
