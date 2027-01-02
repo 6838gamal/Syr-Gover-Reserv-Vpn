@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- ✅ المجلد الخارجي للتطبيق (getExternalFilesDir("logs")) -->
+    <external-files-path name="logs" path="logs/" />
+    <!-- ✅ المجلد الداخلي (filesDir/logs) -->
+    <files-path name="internal_logs" path="logs/" />
+</paths>
