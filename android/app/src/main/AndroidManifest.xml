@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
 
+    <!-- ✅ Wi-Fi scanning (إذا كنت تستخدمه) -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.NEAREST_WIFI_DEVICES" />
@@ -18,15 +19,21 @@
          ============================================================ -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- ✅ مطلوب لـ specialUse (VPN) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!-- ============================================================
          البقاء حياً
          ============================================================ -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- ✅ مطلوب لضمان بقاء VPN في الخلفية -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- ✅ جدولة دقيقة (Android 12+) -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- ✅ Android 13+: جدولة دقيقة بدون طلب موافقة -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
     <!-- ============================================================
          queries — للتحقق من الحزم والإعدادات (Android 11+)
@@ -34,9 +41,6 @@
     <queries>
         <intent>
             <action android:name="android.settings.APPLICATION_DETAILS_SETTINGS" />
-        </intent>
-        <intent>
-            <action android:name="android.net.VpnService" />
         </intent>
         <intent>
             <action android:name="android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -83,6 +87,17 @@
 
         <meta-data android:name="flutterEmbedding" android:value="2" />
 
+        <!-- ✅ FileProvider — مطلوب لـ shareLogFiles() -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- MainActivity -->
         <activity
             android:name=".MainActivity"
@@ -108,7 +123,7 @@
             android:name=".MyVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:exported="true"
-            android:foregroundServiceType="connectedDevice"
+            android:foregroundServiceType="connectedDevice|specialUse"
             android:stopWithTask="false">
 
             <intent-filter>
@@ -156,7 +171,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- ConnectivityReceiver -->
+        <!-- ConnectivityReceiver (اختياري — CONNECTIVITY_CHANGE مهمل من API 24) -->
         <receiver
             android:name=".ConnectivityReceiver"
             android:enabled="true"
