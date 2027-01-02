@@ -71,7 +71,7 @@ class MyVpnApp : Application() {
                 return@safeInit
             }
             val hm = VpnHealthMonitor(this, nm)
-            hm.start(10_000L)
+            hm.start(30_000L)  // ✅ 30 ثانية (أقل نشاطاً)
             healthMonitor = hm
             VpnLogger.log(TAG, "VpnHealthMonitor started")
         }
