@@ -557,8 +557,6 @@ class MyVpnService : VpnService() {
         VpnLogger.log(TAG, "onTaskRemoved — app swiped from recents")
         NotificationErrorLogger.log(this, "onTaskRemoved", null, "app removed from recents")
 
-        // ✅ لا تجدول AlarmManager (1s) — قد يسبب reconnect() غير ضروري
-        // ✅ الخدمة ستبقى (stopWithTask="false")
         try {
             ServiceRestartReceiver.scheduleJob(this, 5_000L)
             Log.d(TAG, "onTaskRemoved: JobScheduler safety net scheduled")
@@ -700,7 +698,6 @@ class MyVpnService : VpnService() {
                 VpnLogger.log(TAG, "onDestroy: will restart — keeping notification DETACHED")
 
                 try {
-                    // ✅ JobScheduler فقط (30s) — أكثر أماناً من AlarmManager (1s)
                     ServiceRestartReceiver.scheduleJob(this, 30_000L)
                     scheduleHeartbeat()
                     VpnLogger.log(TAG, "onDestroy: job(30s) + heartbeat scheduled")
@@ -780,9 +777,6 @@ class MyVpnService : VpnService() {
         super.onTrimMemory(level)
     }
 
-    /**
-     * ✅ يعيد Boolean: true إذا تم الاتصال (أو كان هناك config)، false إذا لا يوجد config
-     */
     private fun attemptAutoReconnect(): Boolean {
         if (isDestroying) {
             VpnLogger.log(TAG, "attemptAutoReconnect: service is destroying — skip")
