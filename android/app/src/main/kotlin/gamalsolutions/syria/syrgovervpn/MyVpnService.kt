@@ -85,6 +85,10 @@ class MyVpnService : VpnService() {
         private const val WAKELOCK_TIMEOUT_MS = 10 * 60 * 1000L
         private const val SAFETY_NET_INTERVAL_MS = 5 * 60 * 1000L
 
+        // ✅ Heartbeat: كل دقيقة
+        private const val HEARTBEAT_INTERVAL_MS = 60_000L
+        private const val HEARTBEAT_REQ_CODE = 9999
+
         @Volatile
         var isRunning: Boolean = false
             private set
@@ -281,6 +285,7 @@ class MyVpnService : VpnService() {
         acquireWakeLock()
         scheduleSafetyNetJob()
         startWakeLockRefreshJob()
+        scheduleHeartbeat()   // ✅ جديد
 
         try {
             createChannel()
@@ -298,6 +303,35 @@ class MyVpnService : VpnService() {
         } catch (e: Throwable) {
             NotificationErrorLogger.log(this, "onCreate/startForeground", e)
             try { VpnStateBus.emit("error", "فشل بدء الإشعار: ${e.message}") } catch (_: Throwable) {}
+        }
+    }
+
+    // ✅ Heartbeat: جدول Alarm كل دقيقة
+    private fun scheduleHeartbeat() {
+        try {
+            val am = getSystemService(ALARM_SERVICE) as AlarmManager
+            val intent = Intent(this, ServiceRestartReceiver::class.java).apply {
+                action = ServiceRestartReceiver.ACTION
+            }
+            val pi = PendingIntent.getBroadcast(
+                this, HEARTBEAT_REQ_CODE, intent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val triggerAt = System.currentTimeMillis() + HEARTBEAT_INTERVAL_MS
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (am.canScheduleExactAlarms()) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                } else {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                }
+            } else {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }
+            Log.d(TAG, "scheduleHeartbeat: next in ${HEARTBEAT_INTERVAL_MS}ms")
+            VpnLogger.log(TAG, "scheduleHeartbeat: next in ${HEARTBEAT_INTERVAL_MS}ms")
+        } catch (e: Throwable) {
+            Log.w(TAG, "scheduleHeartbeat failed", e)
+            VpnLogger.error(TAG, "scheduleHeartbeat failed", e)
         }
     }
 
@@ -350,6 +384,7 @@ class MyVpnService : VpnService() {
                     Log.d(TAG, "wakeLock refresh tick")
                     acquireWakeLock()
                     scheduleSafetyNetJob()
+                    scheduleHeartbeat()   // ✅ جديد
                 }
             }
         }
@@ -358,6 +393,7 @@ class MyVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "onStartCommand action=${intent?.action}")
         VpnLogger.log(TAG, "onStartCommand action=${intent?.action} startId=$startId")
+        scheduleHeartbeat()   // ✅ جدول heartbeat عند كل start
 
         if (intent == null) {
             Log.w(TAG, "Restarted by system (START_STICKY/Always-On) — attempting auto-reconnect")
@@ -393,7 +429,6 @@ class MyVpnService : VpnService() {
                 scope.launch { kick() }
                 START_STICKY
             }
-            // ✅ Always-on: Android يرسل action=android.net.VpnService (وليس null)
             "android.net.VpnService" -> {
                 Log.i(TAG, "onStartCommand: Always-on (android.net.VpnService) — auto-reconnect")
                 VpnLogger.log(TAG, "onStartCommand: Always-on action — auto-reconnect")
@@ -406,7 +441,6 @@ class MyVpnService : VpnService() {
             else -> {
                 Log.w(TAG, "unknown action: ${intent.action}")
                 VpnLogger.log(TAG, "unknown action: ${intent.action}")
-                // ✅ بدل START_NOT_STICKY: حاول auto-reconnect (أكثر أمانًا)
                 attemptAutoReconnect()
                 START_STICKY
             }
@@ -434,6 +468,8 @@ class MyVpnService : VpnService() {
         } catch (e: Throwable) {
             VpnLogger.error(TAG, "onTaskRemoved scheduleJob failed", e)
         }
+
+        scheduleHeartbeat()   // ✅ جديد
 
         super.onTaskRemoved(rootIntent)
     }
@@ -481,6 +517,13 @@ class MyVpnService : VpnService() {
         Log.d(TAG, "onDestroy")
         VpnLogger.log(TAG, "onDestroy")
         isDestroying = true
+
+        // ✅ Logs إضافية
+        VpnLogger.log(
+            TAG,
+            "onDestroy: ENTER — lastArgs=${lastArgs != null} " +
+                "tunnelState=${currentTunnelState} isManualStop=$isManualStop isRevoked=$isRevoked"
+        )
 
         // ✅ احسب wasConnected قبل تصفير lastArgs/currentTunnelState
         val wasConnected = lastArgs != null || currentTunnelState == Tunnel.State.UP
@@ -534,7 +577,8 @@ class MyVpnService : VpnService() {
                 try {
                     ServiceRestartReceiver.scheduleAlarm(this, 0)
                     ServiceRestartReceiver.scheduleJob(this, 30_000L)
-                    VpnLogger.log(TAG, "onDestroy: alarm(0) + job(30s) scheduled")
+                    scheduleHeartbeat()   // ✅ جديد
+                    VpnLogger.log(TAG, "onDestroy: alarm(0) + job(30s) + heartbeat scheduled")
                 } catch (e: Throwable) {
                     Log.w(TAG, "onDestroy scheduleAlarm/Job failed", e)
                     VpnLogger.error(TAG, "onDestroy scheduleAlarm/Job failed", e)
@@ -557,6 +601,7 @@ class MyVpnService : VpnService() {
 
         acquireWakeLock()
         scheduleSafetyNetJob()
+        scheduleHeartbeat()   // ✅ جديد
 
         try {
             startForegroundSafe(
@@ -578,7 +623,6 @@ class MyVpnService : VpnService() {
                 VpnLogger.log(TAG, "onTrimMemory CRITICAL level=$level — freeing memory")
                 NotificationErrorLogger.log(this, "onTrimMemory", null, "critical level=$level")
 
-                // ✅ لا تُلغِ backend أبدًا — فقط أفرغ tunnel إن لم يكن UP
                 if (currentTunnelState != Tunnel.State.UP) {
                     try {
                         tunnel = null
@@ -588,6 +632,7 @@ class MyVpnService : VpnService() {
 
                 acquireWakeLock()
                 scheduleSafetyNetJob()
+                scheduleHeartbeat()   // ✅ جديد
 
                 try {
                     startForegroundSafe(
@@ -626,7 +671,7 @@ class MyVpnService : VpnService() {
 
         val savedConfig = try {
             ConfigPersistence.loadLastConfig(this)
-                ?: ConfigPersistence.loadSelectedConfig(this)   // ✅ احتياطي
+                ?: ConfigPersistence.loadSelectedConfig(this)
         } catch (e: Throwable) {
             VpnLogger.error(TAG, "autoReconnect loadConfig failed", e)
             NotificationErrorLogger.log(this, "autoReconnect/loadConfig", e)
@@ -662,7 +707,6 @@ class MyVpnService : VpnService() {
             intent.extras?.get(k)?.let { v -> args[k] = v }
         }
 
-        // ✅ حماية: إذا كنا متصلين بالفعل ولا args جديدة → لا تعيد الاتصال
         if (args.isEmpty() && currentTunnelState == Tunnel.State.UP) {
             Log.i(TAG, "handleConnectIntent: already UP, no args — skip reconnect")
             VpnLogger.log(TAG, "handleConnectIntent: already UP — skip")
@@ -871,7 +915,6 @@ class MyVpnService : VpnService() {
         connect(args)
     }
 
-    // ✅ جديد: هل هناك lastArgs في الذاكرة؟ (يستخدمها VpnHealthMonitor)
     internal fun hasLastArgs(): Boolean = lastArgs != null
 
     private fun buildConfig(args: Map<String, Any>): Config {
@@ -891,7 +934,6 @@ class MyVpnService : VpnService() {
         val peerPublicKey = req("peerPublicKey")
         val endpoint = req("endpoint")
 
-        // ✅ أزل IPv6 (::/0) — قد يفشل establish() على أجهزة قديمة/ذاكرة منخفضة
         val allowedIpsRaw = req("allowedIps")
         val allowedIps = allowedIpsRaw
             .split(',')
