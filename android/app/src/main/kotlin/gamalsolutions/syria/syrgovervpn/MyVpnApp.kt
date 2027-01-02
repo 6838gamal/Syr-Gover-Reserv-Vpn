@@ -4,11 +4,13 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.wireguard.android.backend.Tunnel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -91,11 +93,35 @@ class MyVpnApp : Application() {
                         AppLifecycle.onBackground()
                         if (isAutoStartEnabled()) {
                             ensureWatchdogScheduled()
-                            // ✅ جدول scheduleAlarm(1s) — إذا النظام قتل MyVpnService، سيعود
+                            // ✅ إذا VPN لا يعمل، أعد تشغيله فوراً
+                            val vpnUp = try {
+                                MyVpnService.isRunning && MyVpnService.currentTunnelState == Tunnel.State.UP
+                            } catch (_: Throwable) { false }
+                            if (!vpnUp) {
+                                try {
+                                    val svc = Intent(this@MyVpnApp, MyVpnService::class.java).apply {
+                                        action = MyVpnService.ACTION_START
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        startForegroundService(svc)
+                                    } else {
+                                        startService(svc)
+                                    }
+                                    Log.d(TAG, "AppLifecycle.onStop: VPN not UP — restart dispatched")
+                                    VpnLogger.log(TAG, "AppLifecycle.onStop: VPN not UP — restart dispatched")
+                                } catch (e: Throwable) {
+                                    Log.w(TAG, "AppLifecycle.onStop: restart failed", e)
+                                    VpnLogger.error(TAG, "AppLifecycle.onStop: restart failed", e)
+                                }
+                            } else {
+                                Log.d(TAG, "AppLifecycle.onStop: VPN still UP — no restart needed")
+                                VpnLogger.log(TAG, "AppLifecycle.onStop: VPN still UP — no restart needed")
+                            }
+                            // ✅ جدول scheduleAlarm(100ms) كشبكة أمان
                             try {
-                                ServiceRestartReceiver.scheduleAlarm(this@MyVpnApp, 1_000L)
-                                Log.d(TAG, "AppLifecycle.onStop: alarm(1s) scheduled (safety net)")
-                                VpnLogger.log(TAG, "AppLifecycle.onStop: alarm(1s) scheduled")
+                                ServiceRestartReceiver.scheduleAlarm(this@MyVpnApp, 100L)
+                                Log.d(TAG, "AppLifecycle.onStop: alarm(100ms) scheduled (safety net)")
+                                VpnLogger.log(TAG, "AppLifecycle.onStop: alarm(100ms) scheduled")
                             } catch (e: Throwable) {
                                 Log.w(TAG, "AppLifecycle.onStop: scheduleAlarm failed", e)
                                 VpnLogger.error(TAG, "AppLifecycle.onStop: scheduleAlarm failed", e)
