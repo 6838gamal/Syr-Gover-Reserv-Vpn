@@ -482,6 +482,9 @@ class MyVpnService : VpnService() {
         VpnLogger.log(TAG, "onDestroy")
         isDestroying = true
 
+        // ✅ احسب wasConnected قبل تصفير lastArgs/currentTunnelState
+        val wasConnected = lastArgs != null || currentTunnelState == Tunnel.State.UP
+
         try {
             tunnel?.let { t -> backend?.setState(t, Tunnel.State.DOWN, null) }
         } catch (e: Throwable) {
@@ -508,9 +511,6 @@ class MyVpnService : VpnService() {
             ConfigPersistence.loadLastConfig(this) != null ||
                 ConfigPersistence.loadSelectedConfig(this) != null
         } catch (_: Throwable) { false }
-
-        // ✅ كان هناك نفق جارٍ → استمرارية جلسة (لا تشترط autostart)
-        val wasConnected = lastArgs != null || currentTunnelState == Tunnel.State.UP
 
         val willRestart = hasSavedConfig && (wasConnected || app?.isAutoStartEnabled() == true)
 
