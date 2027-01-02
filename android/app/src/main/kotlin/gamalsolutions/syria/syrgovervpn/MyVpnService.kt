@@ -641,38 +641,52 @@ class MyVpnService : VpnService() {
 
         val wasConnected = lastArgs != null || currentTunnelState == Tunnel.State.UP
 
-        try {
-            tunnel?.let { t ->
-                val downOk = runCatching {
-                    backend?.setState(t, Tunnel.State.DOWN, null)
-                    true
-                }.getOrElse { e ->
-                    Log.w(TAG, "onDestroy: setState(DOWN) failed — retrying after 200ms", e)
-                    VpnLogger.error(TAG, "onDestroy setStateDown failed, retrying", e)
-                    try {
-                        Thread.sleep(200)
-                        runCatching {
-                            backend?.setState(t, Tunnel.State.DOWN, null)
-                            true
-                        }.getOrElse { e2 ->
-                            Log.e(TAG, "onDestroy: setState(DOWN) failed twice", e2)
-                            VpnLogger.error(TAG, "onDestroy setStateDown failed twice", e2)
-                            NotificationErrorLogger.log(this, "onDestroy/setStateDown", e2)
+        val app = application as? MyVpnApp
+        val hasSavedConfig = try {
+            ConfigPersistence.loadLastConfig(this) != null ||
+                ConfigPersistence.loadSelectedConfig(this) != null
+        } catch (_: Throwable) { false }
+
+        val willRestart = hasSavedConfig && (wasConnected || app?.isAutoStartEnabled() == true)
+
+        // ✅ لا تستدعِ setState(DOWN) إذا willRestart == true (النفق يبقى)
+        //    لأن AlarmManager/JobScheduler سيعيد تشغيل الخدمة
+        if (!willRestart) {
+            try {
+                tunnel?.let { t ->
+                    val downOk = runCatching {
+                        backend?.setState(t, Tunnel.State.DOWN, null)
+                        true
+                    }.getOrElse { e ->
+                        Log.w(TAG, "onDestroy: setState(DOWN) failed — retrying after 200ms", e)
+                        VpnLogger.error(TAG, "onDestroy setStateDown failed, retrying", e)
+                        try {
+                            Thread.sleep(200)
+                            runCatching {
+                                backend?.setState(t, Tunnel.State.DOWN, null)
+                                true
+                            }.getOrElse { e2 ->
+                                Log.e(TAG, "onDestroy: setState(DOWN) failed twice", e2)
+                                VpnLogger.error(TAG, "onDestroy setStateDown failed twice", e2)
+                                NotificationErrorLogger.log(this, "onDestroy/setStateDown", e2)
+                                false
+                            }
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
                             false
                         }
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        false
+                    }
+                    if (!downOk) {
+                        VpnLogger.log(TAG, "onDestroy: WARNING — tunnel may still be active in system")
                     }
                 }
-                if (!downOk) {
-                    VpnLogger.log(TAG, "onDestroy: WARNING — tunnel may still be active in system")
-                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "error bringing tunnel down on destroy", e)
+                VpnLogger.error(TAG, "onDestroy setStateDown outer failed", e)
+                NotificationErrorLogger.log(this, "onDestroy/setStateDownOuter", e)
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "error bringing tunnel down on destroy", e)
-            VpnLogger.error(TAG, "onDestroy setStateDown outer failed", e)
-            NotificationErrorLogger.log(this, "onDestroy/setStateDownOuter", e)
+        } else {
+            VpnLogger.log(TAG, "onDestroy: willRestart=true — keeping tunnel UP (no setState DOWN)")
         }
 
         safetyNetJob?.cancel()
@@ -687,14 +701,6 @@ class MyVpnService : VpnService() {
         appContext = null
         currentTunnelState = Tunnel.State.DOWN
         tunnelUpTimeMs = 0L
-
-        val app = application as? MyVpnApp
-        val hasSavedConfig = try {
-            ConfigPersistence.loadLastConfig(this) != null ||
-                ConfigPersistence.loadSelectedConfig(this) != null
-        } catch (_: Throwable) { false }
-
-        val willRestart = hasSavedConfig && (wasConnected || app?.isAutoStartEnabled() == true)
 
         VpnLogger.log(
             TAG,
@@ -721,12 +727,13 @@ class MyVpnService : VpnService() {
                 VpnLogger.log(TAG, "onDestroy: will restart — keeping notification DETACHED")
 
                 try {
-                    ServiceRestartReceiver.scheduleJob(this, 30_000L)
+                    // ✅ AlarmManager (1s) — أسرع من JobScheduler (30s)
+                    ServiceRestartReceiver.scheduleAlarm(this, 1_000L)
                     scheduleHeartbeat()
-                    VpnLogger.log(TAG, "onDestroy: job(30s) + heartbeat scheduled")
+                    VpnLogger.log(TAG, "onDestroy: alarm(1s) + heartbeat scheduled")
                 } catch (e: Throwable) {
-                    Log.w(TAG, "onDestroy scheduleJob failed", e)
-                    VpnLogger.error(TAG, "onDestroy scheduleJob failed", e)
+                    Log.w(TAG, "onDestroy scheduleAlarm failed", e)
+                    VpnLogger.error(TAG, "onDestroy scheduleAlarm failed", e)
                 }
             }
             else -> {
