@@ -890,7 +890,15 @@ class MyVpnService : VpnService() {
             ?: "1.1.1.1"
         val peerPublicKey = req("peerPublicKey")
         val endpoint = req("endpoint")
-        val allowedIps = req("allowedIps")
+
+        // ✅ أزل IPv6 (::/0) — قد يفشل establish() على أجهزة قديمة/ذاكرة منخفضة
+        val allowedIpsRaw = req("allowedIps")
+        val allowedIps = allowedIpsRaw
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.contains(':') }
+            .joinToString(", ")
+            .ifEmpty { "0.0.0.0/0" }
 
         val keepalive: Int = when (val v = args["persistentKeepalive"]) {
             is Int -> v
@@ -909,10 +917,11 @@ class MyVpnService : VpnService() {
             is String -> v.toIntOrNull() ?: 1280
             null -> 1280
             else -> 1280
-        }
+        }.coerceIn(576, 1420)
 
         Log.d(TAG, "MTU: $mtu, Keepalive: $keepalive")
         VpnLogger.log(TAG, "buildConfig: MTU=$mtu Keepalive=$keepalive dns=$dns endpoint=$endpoint")
+        VpnLogger.log(TAG, "buildConfig: address=$address allowedIps=$allowedIps (raw=$allowedIpsRaw)")
 
         val iface = com.wireguard.config.Interface.Builder()
             .parsePrivateKey(privateKey)
