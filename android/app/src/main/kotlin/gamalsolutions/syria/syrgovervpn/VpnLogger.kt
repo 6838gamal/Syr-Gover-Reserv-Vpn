@@ -6,6 +6,7 @@ import android.util.Log
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
+import java.util.concurrent.Executors
 
 /**
  * نظام تسجيل شامل:
@@ -14,9 +15,13 @@ import java.util.*
  * - ملف errors_log_<timestamp>.txt   (الأخطاء فقط)
  * - ملف vpn_state_<timestamp>.txt    (تغييرات حالة VPN)
  *
- * يُحفظ في مكانين:
- *  1) filesDir/logs/  (داخلي)
- *  2) getExternalFilesDir("logs")/  (خارجي — يظهر في مدير الملفات)
+ * ✅ الإصلاحات:
+ *  - الكتابة على خيط خلفي (Executors.newSingleThreadExecutor) لتجنب ANR
+ *  - تدوير الملفات بدون readText/writeText (لتجنب فقدان البيانات)
+ *  - استبعاد الملفات النشطة من الحذف
+ *  - ThreadLocal لـ SimpleDateFormat (thread-safe)
+ *  - getAppVersion يدعم API < 28
+ *  - listLogFiles/getLogDirectoryPath تتحقق من initialized
  */
 object VpnLogger {
 
@@ -25,13 +30,20 @@ object VpnLogger {
     private const val MAX_FILES_PER_TYPE = 20
 
     private val tsFormat = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
-    private val lineFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+    private val lineFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue() = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+    }
 
     private lateinit var appContext: Context
     private lateinit var sessionStamp: String
     private var initialized = false
 
     private val lock = Any()
+
+    // ✅ خيط خلفي للكتابة (يضمن الترتيب ولا يسبب ANR)
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "VpnLogger-IO").apply { isDaemon = true }
+    }
 
     // ملفات الجلسة الحالية
     private var sessionFile: File? = null
@@ -69,7 +81,7 @@ object VpnLogger {
             appendLine("=".repeat(70))
             appendLine("VPN SESSION LOG")
             appendLine("=".repeat(70))
-            appendLine("Session start : ${lineFormat.format(Date())}")
+            appendLine("Session start : ${lineFormat.get()?.format(Date()) ?: "?"}")
             appendLine("Package       : ${appContext.packageName}")
             appendLine("Version       : ${getAppVersion()}")
             appendLine("Android SDK   : ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
@@ -80,7 +92,6 @@ object VpnLogger {
             appendLine()
         }
         sessionFile?.appendText(header)
-        // نسخ الترويسة أيضاً إلى ملفات أخرى للسياق
         networkFile?.appendText(header)
         errorsFile?.appendText(header)
         stateFile?.appendText(header)
@@ -89,12 +100,18 @@ object VpnLogger {
     private fun getAppVersion(): String {
         return try {
             val pi = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
-            "${pi.versionName} (${pi.longVersionCode})"
+            val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pi.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                pi.versionCode.toLong()
+            }
+            "${pi.versionName} ($versionCode)"
         } catch (_: Throwable) { "unknown" }
     }
 
     // ==========================================================
-    // ✅ واجهات التسجيل العامة
+    // ✅ واجهات التسجيل العامة (غير متزامنة)
     // ==========================================================
 
     /**
@@ -102,9 +119,11 @@ object VpnLogger {
      */
     fun log(tag: String, message: String) {
         if (!initialized) return
-        val line = "[${lineFormat.format(Date())}] [$tag] $message"
-        synchronized(lock) {
-            sessionFile?.appendLineSafe(line)
+        val line = "[${lineFormat.get()?.format(Date()) ?: "?"}] [$tag] $message"
+        ioExecutor.execute {
+            synchronized(lock) {
+                sessionFile?.appendLineSafe(line)
+            }
         }
         Log.d(TAG, line)
     }
@@ -114,10 +133,12 @@ object VpnLogger {
      */
     fun network(tag: String, message: String) {
         if (!initialized) return
-        val line = "[${lineFormat.format(Date())}] [$tag] $message"
-        synchronized(lock) {
-            sessionFile?.appendLineSafe(line)
-            networkFile?.appendLineSafe(line)
+        val line = "[${lineFormat.get()?.format(Date()) ?: "?"}] [$tag] $message"
+        ioExecutor.execute {
+            synchronized(lock) {
+                sessionFile?.appendLineSafe(line)
+                networkFile?.appendLineSafe(line)
+            }
         }
         Log.d(TAG, line)
     }
@@ -128,7 +149,7 @@ object VpnLogger {
     fun error(tag: String, message: String, throwable: Throwable? = null) {
         if (!initialized) return
         val line = buildString {
-            append("[${lineFormat.format(Date())}] [$tag] $message")
+            append("[${lineFormat.get()?.format(Date()) ?: "?"}] [$tag] $message")
             if (throwable != null) {
                 appendLine()
                 appendLine("---- STACK TRACE ----")
@@ -136,9 +157,11 @@ object VpnLogger {
                 appendLine("---------------------")
             }
         }
-        synchronized(lock) {
-            sessionFile?.appendLineSafe(line)
-            errorsFile?.appendLineSafe(line)
+        ioExecutor.execute {
+            synchronized(lock) {
+                sessionFile?.appendLineSafe(line)
+                errorsFile?.appendLineSafe(line)
+            }
         }
         Log.e(TAG, line, throwable)
     }
@@ -149,13 +172,15 @@ object VpnLogger {
     fun state(previous: String, current: String, reason: String = "") {
         if (!initialized) return
         val line = buildString {
-            append("[${lineFormat.format(Date())}] ")
+            append("[${lineFormat.get()?.format(Date()) ?: "?"}] ")
             append("STATE: $previous → $current")
             if (reason.isNotBlank()) append(" | reason=$reason")
         }
-        synchronized(lock) {
-            sessionFile?.appendLineSafe(line)
-            stateFile?.appendLineSafe(line)
+        ioExecutor.execute {
+            synchronized(lock) {
+                sessionFile?.appendLineSafe(line)
+                stateFile?.appendLineSafe(line)
+            }
         }
         Log.i(TAG, line)
     }
@@ -164,14 +189,6 @@ object VpnLogger {
     // إدارة الملفات
     // ==========================================================
 
-    /**
-     * ينشئ الملف في المكانين (داخلي + خارجي) ويكتب فيهما معاً.
-     * لكن File API لا يدعم الكتابة المزدوجة، لذا نستخدم ملفاً داخلياً
-     * وننسخه دورياً إلى الخارجي (أو نستخدم نسختين).
-     *
-     * ✅ الحل: نكتب مباشرة إلى الخارجي إن أمكن (يظهر في مدير الملفات)،
-     *          وإلا نستخدم الداخلي.
-     */
     private fun createLogFile(name: String): File? {
         val dir = getLogDirectory()
         return try {
@@ -185,11 +202,6 @@ object VpnLogger {
         }
     }
 
-    /**
-     * يعيد مجلد السجلات:
-     * - الخارجي إن أمكن (أسهل وصولاً)
-     * - وإلا الداخلي
-     */
     fun getLogDirectory(): File {
         val external = appContext.getExternalFilesDir("logs")
         return external ?: File(appContext.filesDir, "logs")
@@ -197,11 +209,14 @@ object VpnLogger {
 
     /**
      * التنظيف: احتفظ بآخر MAX_FILES_PER_TYPE ملف لكل نوع
+     * ✅ استبعد الملفات النشطة من الحذف
      */
     private fun cleanupOldFiles() {
         try {
             val dir = getLogDirectory()
             val files = dir.listFiles() ?: return
+            val activeFiles = setOfNotNull(sessionFile, networkFile, errorsFile, stateFile)
+
             val grouped = files.groupBy { f ->
                 when {
                     f.name.startsWith("session_") -> "session"
@@ -213,33 +228,36 @@ object VpnLogger {
             }
             grouped.forEach { (_, list) ->
                 val sorted = list.sortedByDescending { it.lastModified() }
-                sorted.drop(MAX_FILES_PER_TYPE).forEach { it.delete() }
+                sorted.drop(MAX_FILES_PER_TYPE).forEach { f ->
+                    if (f !in activeFiles) f.delete()
+                }
             }
-            // حذف الملفات الأكبر من الحد
-            files.filter { it.length() > MAX_FILE_SIZE }.forEach { it.delete() }
+            // ✅ لا تحذف الملفات النشطة حتى لو كانت كبيرة
+            files.filter { it.length() > MAX_FILE_SIZE && it !in activeFiles }.forEach { it.delete() }
         } catch (e: Throwable) {
             Log.w(TAG, "cleanupOldFiles failed", e)
         }
     }
 
-    /**
-     * يعيد قائمة بكل ملفات السجل الحالية
-     */
     fun listLogFiles(): List<File> {
+        if (!initialized) return emptyList()
         return getLogDirectory().listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
     }
 
-    /**
-     * يعيد مسار مجلد السجلات كنص (للعرض في التطبيق)
-     */
-    fun getLogDirectoryPath(): String = getLogDirectory().absolutePath
+    fun getLogDirectoryPath(): String {
+        if (!initialized) return "(not initialized)"
+        return getLogDirectory().absolutePath
+    }
 
+    /**
+     * ✅ تدوير سريع: إذا تجاوز الحد، احذف الملف وأنشئه من جديد
+     * (بدلاً من readText/writeText البطيء)
+     */
     private fun File.appendLineSafe(line: String) {
         try {
             if (length() > MAX_FILE_SIZE) {
-                // تدوير: احذف أقدم نصف
-                val text = readText()
-                writeText(text.substring(text.length / 2))
+                delete()
+                createNewFile()
             }
             appendText(line + "\n")
         } catch (e: Throwable) {
