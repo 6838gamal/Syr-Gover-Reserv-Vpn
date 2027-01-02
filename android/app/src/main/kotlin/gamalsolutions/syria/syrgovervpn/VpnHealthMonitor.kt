@@ -18,15 +18,18 @@ class VpnHealthMonitor(
     private var job: Job? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    private var lastState: String = "unknown"
-    private var lastRunning: Boolean = false
-    private var startTimeMs: Long = 0
+    @Volatile private var lastState: String = "unknown"
+    @Volatile private var lastRunning: Boolean = false
+    @Volatile private var startTimeMs: Long = 0
 
-    private var consecutiveConnectivityFails = 0
+    @Volatile private var consecutiveConnectivityFails = 0
     private val maxConnectivityFails = 3
 
-    private var lastReconnectAttemptMs: Long = 0
+    @Volatile private var lastReconnectAttemptMs: Long = 0
     private val reconnectThrottleMs: Long = 10_000L
+
+    @Volatile private var reconnectAttempts = 0
+    private val maxReconnectAttempts = 5
 
     private val dnsServers = listOf(
         "1.1.1.1" to 53,
@@ -36,7 +39,10 @@ class VpnHealthMonitor(
     )
 
     fun start(intervalMs: Long = 30_000L) {
-        if (job != null) return
+        if (job?.isActive == true) {
+            VpnLogger.log(TAG, "Health monitor already running — skipping start")
+            return
+        }
         startTimeMs = SystemClock.elapsedRealtime()
         VpnLogger.log(TAG, "Health monitor started (interval=${intervalMs}ms)")
 
@@ -56,6 +62,12 @@ class VpnHealthMonitor(
         job?.cancel()
         job = null
         VpnLogger.log(TAG, "Health monitor stopped")
+    }
+
+    fun destroy() {
+        stop()
+        scope.cancel()
+        VpnLogger.log(TAG, "Health monitor destroyed")
     }
 
     private fun probe() {
@@ -84,18 +96,33 @@ class VpnHealthMonitor(
             "PROBE: running=$running tunnel=$tunnelState uptime=$uptimeStr mem=$memInfo"
         )
 
-        if (running && tunnelState == "DOWN") {
-            maybeReconnect()
-            return
-        }
-
-        if (running && tunnelState == "UP") {
-            testConnectivity()
+        when {
+            !running -> {
+                // الخدمة متوقفة — لا شيء
+            }
+            tunnelState == "DOWN" -> {
+                maybeReconnect()
+            }
+            tunnelState == "UP" -> {
+                reconnectAttempts = 0
+                testConnectivity()
+            }
+            else -> {
+                VpnLogger.network(TAG, "PROBE: unexpected tunnelState=$tunnelState")
+            }
         }
     }
 
     private fun maybeReconnect() {
         VpnLogger.log(TAG, "maybeReconnect: called (running=true tunnel=DOWN)")
+
+        if (reconnectAttempts >= maxReconnectAttempts) {
+            VpnLogger.log(
+                TAG,
+                "maybeReconnect: max attempts ($maxReconnectAttempts) reached — giving up"
+            )
+            return
+        }
 
         val svc = MyVpnService.getInstance()
         if (svc == null) {
@@ -122,7 +149,11 @@ class VpnHealthMonitor(
         }
 
         lastReconnectAttemptMs = now
-        VpnLogger.log(TAG, "maybeReconnect: tunnel=DOWN while running=true — triggering reconnect")
+        reconnectAttempts++
+        VpnLogger.log(
+            TAG,
+            "maybeReconnect: tunnel=DOWN while running=true — triggering reconnect (attempt $reconnectAttempts/$maxReconnectAttempts)"
+        )
         VpnLogger.state(
             previous = "running=true tunnel=DOWN",
             current = "reconnect-requested",
@@ -137,6 +168,14 @@ class VpnHealthMonitor(
     }
 
     private fun testConnectivity() {
+        // 1. فحص الشبكة الحقيقية
+        testRealNetworkConnectivity()
+
+        // 2. فحص عبر النفق
+        testTunnelConnectivity()
+    }
+
+    private fun testRealNetworkConnectivity() {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         if (cm == null) {
             VpnLogger.network(TAG, "CONNECTIVITY SKIP: ConnectivityManager unavailable")
@@ -154,6 +193,7 @@ class VpnHealthMonitor(
             var socket: Socket? = null
             try {
                 socket = realNetwork.socketFactory.createSocket() as Socket
+                socket.soTimeout = 3000
                 socket.connect(InetSocketAddress(host, port), 3000)
                 socket.close()
                 socket = null
@@ -189,6 +229,50 @@ class VpnHealthMonitor(
         }
     }
 
+    private fun testTunnelConnectivity() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+
+        val vpnNetwork = findVpnNetwork(cm)
+        if (vpnNetwork == null) {
+            VpnLogger.network(TAG, "TUNNEL PROBE SKIP: no VPN network found")
+            return
+        }
+
+        for ((host, port) in dnsServers) {
+            val t0 = SystemClock.elapsedRealtime()
+            var socket: Socket? = null
+            try {
+                socket = vpnNetwork.socketFactory.createSocket() as Socket
+                socket.soTimeout = 3000
+                socket.connect(InetSocketAddress(host, port), 3000)
+                socket.close()
+                socket = null
+
+                val elapsed = SystemClock.elapsedRealtime() - t0
+                VpnLogger.network(
+                    TAG,
+                    "TUNNEL PROBE OK: $host:$port reachable in ${elapsed}ms (via VPN)"
+                )
+                return
+            } catch (e: Throwable) {
+                val elapsed = SystemClock.elapsedRealtime() - t0
+                try { socket?.close() } catch (_: Throwable) {}
+                VpnLogger.network(
+                    TAG,
+                    "TUNNEL PROBE FAIL: $host:$port unreachable after ${elapsed}ms (${e.javaClass.simpleName}: ${e.message})"
+                )
+            }
+        }
+
+        VpnLogger.network(
+            TAG,
+            "TUNNEL PROBE FAIL: all DNS servers unreachable via VPN — tunnel may be broken"
+        )
+        try {
+            VpnStateBus.emit("error", "النفق مفتوح لكن حركة المرور لا تمر — تحقق من الخادم")
+        } catch (_: Throwable) {}
+    }
+
     private fun findNonVpnNetwork(cm: ConnectivityManager): Network? {
         return try {
             val networks = cm.allNetworks
@@ -214,6 +298,17 @@ class VpnHealthMonitor(
         }
     }
 
+    private fun findVpnNetwork(cm: ConnectivityManager): Network? {
+        return try {
+            cm.allNetworks.firstOrNull { n ->
+                cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+        } catch (e: Throwable) {
+            VpnLogger.error(TAG, "findVpnNetwork failed", e)
+            null
+        }
+    }
+
     private fun getMemoryInfo(): String {
         return try {
             val rt = Runtime.getRuntime()
@@ -224,7 +319,7 @@ class VpnHealthMonitor(
     }
 
     private fun formatDuration(ms: Long): String {
-        if (ms <= 0) return "0s"
+        if (ms <= 0) return "N/A"
         val s = ms / 1000
         val h = s / 3600
         val m = (s % 3600) / 60
